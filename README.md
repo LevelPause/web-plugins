@@ -1,13 +1,24 @@
-# Bilibili 主页双栏插件（关注 + 推荐）
+# web-plugins
 
-一个油猴（Tampermonkey / Violentmonkey）脚本，把 B 站首页改造成**单页双栏布局**：
+浏览器油猴（Tampermonkey / Violentmonkey）插件合集。
+
+| 插件 | 目标站点 | 说明 |
+| --- | --- | --- |
+| [`bilibili-home-dual-column.user.js`](./bilibili-home-dual-column.user.js) | bilibili 首页 | 单页双栏：左「关注更新」右「推荐视频」，无限滚动、新标签打开、观看去重、拉黑 |
+| [`nga-topic-sort-and-viewed.user.js`](./nga-topic-sort-and-viewed.user.js) | NGA 论坛 | 帖子列表排序（发布时间/最后回复/原样顺序）+ 已看过标记 |
+
+---
+
+## 1. Bilibili 主页双栏插件（关注 + 推荐）
+
+把 B 站首页改造成**单页双栏布局**：
 
 - 左侧：**关注更新**（你关注的 UP 主的最新视频投稿，图文/专栏等非视频动态已过滤）
 - 右侧：**推荐视频**（首页推荐流）
 
 两边各自独立上下滚动、无限瀑布流加载。
 
-## 功能
+### 功能
 
 1. **保留原 header 菜单** —— 顶部导航（logo、搜索、头像、频道栏、侧边抽屉）完全不动。
 2. **整页不可滚动** —— 页面改成类 SPA，`html/body` 锁定，不再有整页滚动条。
@@ -20,7 +31,7 @@
    - 拉黑的 UP 主（按 mid）其所有视频不再出现在推荐列表；
    - 右侧栏头部「黑名单」按钮可管理/解除拉黑。
 
-## 安装
+### 安装
 
 1. 安装浏览器扩展 **Tampermonkey**（[Chrome](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo) / [Firefox](https://addons.mozilla.org/firefox/addon/tampermonkey/)）或 **Violentmonkey**。
 2. 打开扩展的「管理面板」→「新建脚本」，把 `bilibili-home-dual-column.user.js` 的全部内容粘贴进去并保存；或直接把该 `.user.js` 文件拖入浏览器，按提示安装。
@@ -28,11 +39,7 @@
 
 > 注意：左侧「关注更新」需要登录 B 站（带 `SESSDATA` cookie），未登录时左栏会提示登录。
 
-## 文件
-
-- [`bilibili-home-dual-column.user.js`](./bilibili-home-dual-column.user.js) —— 脚本本体（唯一必需文件）。
-
-## 说明 / 已知限制
+### 说明 / 已知限制
 
 - 数据直接调用 B 站前端自身使用的公开接口：
   - 推荐：`/x/web-interface/wbi/index/top/feed/rcmd`（含 WBI 签名）；
@@ -42,8 +49,42 @@
 - 推荐流的翻页采用 `fresh_idx` 递增 + 去重；由于接口本身返回实时变化，偶尔会出现重复，脚本已按 BV 号去重并过滤。
 - 拉黑/观看数据属于「过滤」逻辑，不会真的调用 B 站的拉黑接口，也不影响你关注列表中的动态（关注栏不做拉黑过滤，如不想看某位 UP 主请直接取关）。
 
-## 二次开发
+### 二次开发
 
 - 修改左右栏比例：搜索 `.bp-col { width: 50%`，改成其他比例。
 - 修改推荐每页数量：`fetchRecommend` 中的 `ps: '20'`。
 - 修改关注动态类型：`fetchFollowing` 中的 `type: 'video'`（默认为只看视频投稿，可改回 `'all'` 显示全部动态）。
+
+---
+
+## 2. NGA 帖子排序 + 已看过标记
+
+作用于 NGA 论坛（`bbs.nga.cn` / `ngabbs.com` / `nga.178.com`）的帖子列表页（`thread.php?fid=…`）。
+
+### 功能
+
+1. **帖子排序** —— 列表上方新增「排序」工具条，三选一：
+   - **原样顺序**（默认）：保持论坛原有顺序；
+   - **按发布时间**：按主帖发布时间倒序；
+   - **按最后回复**：按最后回复时间倒序。
+   - 选择会记忆，下次打开保持上次的排序方式。
+2. **已看过标记** —— 浏览过的帖子标题后会出现灰色「已看过」标签，标题同时变淡，方便扫一眼跳过。
+
+### 安装
+
+1. 安装 **Tampermonkey** / **Violentmonkey**（同上）。
+2. 新建脚本，粘贴 `nga-topic-sort-and-viewed.user.js` 内容保存；或直接把文件拖入浏览器安装。
+3. 打开任意 NGA 版面的帖子列表页即可看到排序工具条；点进帖子后返回，该帖即被标记「已看过」。
+
+### 说明 / 已知限制
+
+- 「已看过」记录保存在 GM 存储（`GM_setValue`），**跨 NGA 域名共享**，并只保留最近 3000 条。
+- 判定逻辑：在 `read.php` 打开帖子时记录其 `tid`；在列表页点击标题时也会即时记录。合集（`stid=`）行同样适用。
+- 时间取自页面 DOM（发帖时间 `span.postdate` 的文本、最后回复 `a.replydate` 的 `title` 属性），并兼容「X 分钟前 / 昨天」等相对时间。
+- NGA 上拉翻页异步追加的列表也会被自动重新排序与标记。
+
+### 二次开发
+
+- 修改排序方向（当前为倒序）：`sortAll()` 中 `getPostTime(b) - getPostTime(a)` 交换 `a`/`b` 即为正序。
+- 修改「已看过」保留条数：顶部 `VIEWED_MAX`。
+- 新增域名：在 `@match` 里追加对应域名即可。
