@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      0.2.0
+// @version      0.3.0
 // @description  把 NGA 帖子里「隔空回复」整理成对话（树）视图：引用/回复集中到被回复楼层下面，多回复串成对话列表。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -52,6 +52,7 @@
       '.ndg-node.ndg-op { border-left-color: #e07a8a; }',
       '.ndg-floor { font-size: 12px; color: #2f6db3; font-weight: 600; margin-right: 6px; }',
       '.ndg-author { font-size: 12px; color: #4a5057; }',
+      '.ndg-time { font-size: 11px; color: #8a9199; margin-left: 6px; }',
       '.ndg-reply-count { font-size: 11px; color: #e07a8a; margin-left: 6px; }',
       '.ndg-text { font-size: 12px; color: #6a7077; margin-top: 3px; line-height: 1.45;',
       '  word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }',
@@ -139,13 +140,16 @@
         if (k.indexOf('_') === 0 || k === 'sts' || k === 'def') return; // 剔除贴条/热帖等非楼层
         var item = arg[k];
         if (!item) return;
+        var contentEl = item.contentC; // 官方直接给出的正文元素（诊断确认是 p#postcontent{N}）
         var row = item.pC && item.pC.closest ? item.pC.closest('tr') : null;
-        if (!row) return;
-        var contentEl = getContentEl(row);
+        if (!row && contentEl && contentEl.closest) row = contentEl.closest('tr');
+        if (!contentEl && row) contentEl = getContentEl(row);
+        var pid = item.pid != null ? String(item.pid) : (row ? extractPid(row) : '');
         floors.push({
-          pid: String(item.pid != null ? item.pid : extractPid(row)),
-          floor: extractFloorNo(row),
-          author: extractAuthor(row),
+          pid: pid,
+          floor: row ? extractFloorNo(row) : -1,
+          author: row ? extractAuthor(row) : '',
+          time: item.postTime || 0,
           targets: extractTargets(contentEl),
           preview: contentPreview(contentEl),
           row: row
@@ -195,6 +199,14 @@
   /* ============================================================
    * 渲染对话树
    * ============================================================ */
+  function fmtTime(sec) {
+    if (!sec) return '';
+    var d = new Date(sec * 1000);
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+           ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
   function renderTree(floors, tree) {
     var html = '';
     var visited = {};
@@ -203,6 +215,7 @@
     function nodeHTML(f, depth, isRoot) {
       var floorLabel = f.floor === 0 ? '楼主' : (f.floor >= 0 ? f.floor + '楼' : '?楼');
       var author = f.author || '匿名';
+      var timeStr = f.time ? fmtTime(f.time) : '';
       var children = tree.childrenMap[f.pid] || [];
       var replyCount = children.length;
       var cls = 'ndg-node' + (f.floor === 0 ? ' ndg-op' : (isRoot ? ' ndg-root' : ''));
@@ -210,6 +223,7 @@
       return '<div class="' + cls + '" data-pid="' + esc(f.pid) + '" style="margin-left:' + (depth * 14) + 'px">' +
         '<span class="ndg-floor">' + esc(floorLabel) + '</span>' +
         '<span class="ndg-author">' + esc(author) + '</span>' +
+        (timeStr ? '<span class="ndg-time">' + esc(timeStr) + '</span>' : '') +
         (replyCount ? '<span class="ndg-reply-count">' + replyCount + ' 条回复</span>' : '') +
         '<div class="ndg-text">' + esc(text) + (f.preview && f.preview.length > 80 ? '…' : '') + '</div>' +
         '</div>';
