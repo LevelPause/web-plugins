@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      0.1.0
+// @version      0.2.0
 // @description  把 NGA 帖子里「隔空回复」整理成对话（树）视图：引用/回复集中到被回复楼层下面，多回复串成对话列表。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -77,7 +77,9 @@
   }
 
   function extractPid(row) {
-    var link = row.querySelector('a[href*="#pid"], a[href*="pid="]');
+    // 楼层自身的永久链接 a[name^="l"] 最可靠（首楼 href 为 #pid0Anchor）
+    var link = row.querySelector('a[name^="l"][href*="#pid"]') ||
+               row.querySelector('a[href*="#pid"]');
     if (link) {
       var href = link.getAttribute('href') || '';
       var m = href.match(/#pid(\d+)Anchor/i) || href.match(/[?&]pid=(\d+)/);
@@ -99,7 +101,8 @@
   }
 
   function getContentEl(row) {
-    return row.querySelector('p.postcontent, [id^="postcontent"]');
+    // 不能用 [id^="postcontent"] 兜底：会命中包装层 span#postcontentandsubject（不是正文）
+    return row.querySelector('p.postcontent, p[id^="postcontent"]');
   }
 
   function extractTargets(contentEl) {
@@ -128,9 +131,30 @@
   }
 
   function collectFloors() {
-    var rows = document.querySelectorAll('#m_posts_c tr.postrow, tr.postrow');
     var floors = [];
-    rows.forEach(function (row) {
+    // 优先用官方数据 commonui.postArg.data：pid / 内容元素 / 作者都现成，最可靠
+    var arg = (window.commonui && window.commonui.postArg && window.commonui.postArg.data) || null;
+    if (arg) {
+      Object.keys(arg).forEach(function (k) {
+        if (k.indexOf('_') === 0 || k === 'sts' || k === 'def') return; // 剔除贴条/热帖等非楼层
+        var item = arg[k];
+        if (!item) return;
+        var row = item.pC && item.pC.closest ? item.pC.closest('tr') : null;
+        if (!row) return;
+        var contentEl = getContentEl(row);
+        floors.push({
+          pid: String(item.pid != null ? item.pid : extractPid(row)),
+          floor: extractFloorNo(row),
+          author: extractAuthor(row),
+          targets: extractTargets(contentEl),
+          preview: contentPreview(contentEl),
+          row: row
+        });
+      });
+      if (floors.length) return floors;
+    }
+    // DOM 兜底（commonui 不可用时）
+    document.querySelectorAll('#m_posts_c tr.postrow, tr.postrow').forEach(function (row) {
       var contentEl = getContentEl(row);
       floors.push({
         pid: extractPid(row),
