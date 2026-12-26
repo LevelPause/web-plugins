@@ -1,17 +1,14 @@
 // ==UserScript==
 // @name         NGA 已看过标记
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      2.0.0
+// @version      2.0.1
 // @description  在 NGA 论坛帖子列表，为浏览过的帖子标题后加「已看过」标记并淡化标题。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
 // @supportURL   https://github.com/LevelPause/web-plugins/issues
-// @match        https://bbs.nga.cn/*
-// @match        http://bbs.nga.cn/*
-// @match        https://ngabbs.com/*
-// @match        http://ngabbs.com/*
-// @match        https://nga.178.com/*
-// @match        http://nga.178.com/*
+// @include      /^https?:\/\/bbs\.nga\.cn\//
+// @include      /^https?:\/\/ngabbs\.com\//
+// @include      /^https?:\/\/nga\.178\.com\//
 // @noframes
 // @run-at       document-idle
 // @grant        GM_getValue
@@ -21,6 +18,8 @@
 
 (function () {
   'use strict';
+
+  console.log('[NGA-Viewed] 脚本已运行 ' + location.href);
 
   var VIEWED_KEY = 'ngaViewedTids'; // 已看过的 tid 数组
   var VIEWED_MAX = 3000;            // 只保留最近 3000 条
@@ -45,7 +44,7 @@
   var viewed = loadViewed();
 
   /* ============================================================
-   * 2. 行 / tid 读取（带兜底选择器，兼容结构微调）
+   * 2. 行 / tid 读取（带兜底选择器）
    * ============================================================ */
   function extractTid(href) {
     var m = (href || '').match(/(?:tid|stid)=(\d+)/);
@@ -93,7 +92,7 @@
   }
 
   function applyViewedMarks() {
-    viewed = loadViewed(); // 每次都从存储重载，跨标签页 / 后退返回都能拿到最新记录
+    viewed = loadViewed(); // 每次都重载，跨标签页 / 后退返回都能拿到最新记录
     findTopicRows().forEach(function (row) {
       if (row.__ngaViewed) return;
       var tid = getRowTid(row);
@@ -119,13 +118,7 @@
   }
 
   /* ============================================================
-   * 5. 页面判定
-   * ============================================================ */
-  function isTopicPage() { return location.pathname.indexOf('read.php') !== -1; }
-  function isListPage()  { return location.pathname.indexOf('thread.php') !== -1; }
-
-  /* ============================================================
-   * 6. 点击即时记录（事件委托，捕获阶段）
+   * 5. 点击即时记录（事件委托，捕获阶段）
    * ============================================================ */
   document.addEventListener('click', function (e) {
     var a = e.target && e.target.closest ? e.target.closest('a[href*="tid="], a[href*="stid="]') : null;
@@ -138,21 +131,18 @@
   }, true);
 
   /* ============================================================
-   * 7. 初始化
+   * 6. 列表页初始化（按 DOM 是否出现帖子行判定，而非路径）
    * ============================================================ */
-  function init() {
-    // 帖子页：记录当前 tid
-    if (isTopicPage()) {
-      var m = location.search.match(/(?:^|[?&])tid=(\d+)/);
-      if (m) addViewed(parseInt(m[1], 10));
-      return;
-    }
+  var listReady = false;
 
-    if (!isListPage()) return;
+  function setupList() {
+    if (listReady) return true;
+    if (!document.querySelector('#topicrows, tr.topicrow')) return false;
+    listReady = true;
 
     injectStyle();
     applyViewedMarks();
-    console.log('[NGA-Viewed] 已加载，当前列表页：' + location.href);
+    console.log('[NGA-Viewed] 检测到帖子列表，共 ' + findTopicRows().length + ' 行');
 
     // NGA 上拉翻页会异步追加新的 #topicrows，观察并补标
     var timer = null;
@@ -174,6 +164,22 @@
         }
       }
     }).observe(document.body, { childList: true, subtree: true });
+
+    return true;
+  }
+
+  function init() {
+    // 记录当前页的 tid（帖子页 read.php）
+    var tm = location.href.match(/[?&]tid=(\d+)/);
+    if (tm) addViewed(parseInt(tm[1], 10));
+
+    // 列表页：有帖子行才处理；若还没渲染出来，等它出现
+    if (!setupList()) {
+      var wo = new MutationObserver(function () {
+        if (setupList()) wo.disconnect();
+      });
+      wo.observe(document.documentElement, { childList: true, subtree: true });
+    }
 
     // 从别的标签页看完回来 / 后退返回（bfcache）时刷新标记
     document.addEventListener('visibilitychange', function () {
