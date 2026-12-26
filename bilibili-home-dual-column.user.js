@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bilibili 主页双栏插件（关注 + 推荐）
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.0.0
-// @description  将 bilibili 首页改造成单页双栏布局：左侧「关注动态」、右侧「推荐视频」，各自独立无限滚动；视频新标签页打开；观看过的推荐不再出现；支持拉黑视频/UP主。
+// @version      1.0.1
+// @description  将 bilibili 首页改造成单页双栏布局：左侧「关注更新（仅视频）」、右侧「推荐视频」，各自独立无限滚动；视频新标签页打开；观看过的推荐不再出现；支持拉黑视频/UP主。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
 // @supportURL   https://github.com/LevelPause/web-plugins/issues
@@ -479,7 +479,7 @@
       jumpUrl = ar.jump_url || 'https://www.bilibili.com/read/' + ar.id;
     }
 
-    // 转发动态：展示转发文案，若原动态是视频则附带视频卡片
+    // 转发动态：仅解析其原动态内容；左列只渲染视频投稿，转发类动态本身不展示
     var forward = null;
     if (item.type === 'DYNAMIC_TYPE_FORWARD' && item.orig) {
       var o = normalizeDynamic(item.orig);
@@ -526,7 +526,7 @@
         '</div>';
     }
 
-    // 非视频动态（图文 / 专栏 / 文本 / 转发等）
+    // 非视频动态（图文 / 专栏 / 文本等）——左列当前只渲染视频，此分支作为兜底暂不展示
     var body = '';
     if (d.kind === 'article' && d.video && d.video.cover) {
       body += '<div class="bp-cover"><img loading="lazy" referrerpolicy="no-referrer" src="' + esc(coverUrl(d.video.cover)) + '" alt=""></div>';
@@ -649,7 +649,7 @@
   }
 
   /* ============================================================
-   * 10. 关注动态（左列，无限滚动）
+   * 10. 关注更新（左列，仅视频，无限滚动）
    * ============================================================ */
   var followOffset = '';
   var followHasMore = true;
