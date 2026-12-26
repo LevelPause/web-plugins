@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 已看过标记
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      2.0.1
+// @version      2.1.0
 // @description  在 NGA 论坛帖子列表，为浏览过的帖子标题后加「已看过」标记并淡化标题。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -55,7 +55,30 @@
     return row.querySelector('a.topic, a[href*="tid="], a[href*="stid="]');
   }
 
+  var tidMap = new WeakMap();
+
+  // 用官方数据 commonui.topicArg.data 建立 row -> tid 映射（[1]=标题元素, [8]=tid/stid）
+  function buildTidMap() {
+    var arg = (window.commonui && window.commonui.topicArg && window.commonui.topicArg.data) || null;
+    if (!arg) return 0;
+    var n = 0;
+    Object.keys(arg).forEach(function (k) {
+      var item = arg[k];
+      if (!item || !Array.isArray(item)) return;
+      var title = item[1];
+      var tid = item[8];
+      var row = title && title.closest ? title.closest('tr') : null;
+      if (row && tid != null && String(tid) !== '') {
+        tidMap.set(row, String(tid));
+        n++;
+      }
+    });
+    return n;
+  }
+
   function getRowTid(row) {
+    var t = tidMap.get(row);
+    if (t) return parseInt(t, 10);
     var a = getTitleLink(row);
     return a ? extractTid(a.getAttribute('href')) : 0;
   }
@@ -93,6 +116,7 @@
 
   function applyViewedMarks() {
     viewed = loadViewed(); // 每次都重载，跨标签页 / 后退返回都能拿到最新记录
+    buildTidMap(); // 刷新官方 tid 映射
     findTopicRows().forEach(function (row) {
       if (row.__ngaViewed) return;
       var tid = getRowTid(row);
