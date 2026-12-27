@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.0.0
+// @version      1.0.1
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -257,7 +257,8 @@
           time: item.postTime || 0,
           targets: extractTargets(contentEl),
           preview: contentPreview(contentEl),
-          row: row
+          row: row,
+          contentEl: contentEl
         });
       });
       if (floors.length) return floors;
@@ -271,7 +272,8 @@
         time: 0,
         targets: extractTargets(contentEl),
         preview: contentPreview(contentEl),
-        row: row
+        row: row,
+        contentEl: contentEl
       });
     });
     return floors;
@@ -442,7 +444,7 @@
       floors.forEach(function (f) {
         var children = tree.childrenMap[f.pid] || [];
         if (!children.length || !f.row) return;
-        var contentEl = getContentEl(f.row);
+        var contentEl = f.contentEl || (f.row ? getContentEl(f.row) : null);
         if (!contentEl) return;
 
         var block = document.createElement('div');
@@ -536,16 +538,10 @@
   }
 
   function wireNavigationGuard() {
-    ['pushState', 'replaceState'].forEach(function (m) {
-      var orig = history[m];
-      history[m] = function () {
-        var r = orig.apply(this, arguments);
-        cleanupOnLeave();
-        return r;
-      };
-    });
     window.addEventListener('popstate', cleanupOnLeave);
     window.addEventListener('pageshow', cleanupOnLeave);
+    window.addEventListener('hashchange', cleanupOnLeave);
+    setInterval(cleanupOnLeave, 800); // 兜底：覆盖 pushState/SPA/bfcache 等所有导航方式
   }
 
   /* ============================================================

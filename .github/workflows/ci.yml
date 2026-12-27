@@ -57,3 +57,23 @@ jobs:
             if (JSON.stringify(tree.roots) !== JSON.stringify([0, 3])) { console.error("tree roots wrong"); process.exit(1); }
             console.log("tree ok");
           '
+
+  # 用真实 NGA 数据做集成测试（需要 GitHub Secrets：NGA_COOKIE / NGA_TID）
+  # 未配置 secrets 时该步骤自动 SKIP，不影响整体通过。
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: NGA integration test (real data)
+        env:
+          NGA_COOKIE: ${{ secrets.NGA_COOKIE }}
+          NGA_TID: ${{ secrets.NGA_TID }}
+          NGA_BASE: ${{ secrets.NGA_BASE }}
+        run: node tests/nga-integration.cjs
