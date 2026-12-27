@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.5.0
+// @version      1.5.1
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -665,14 +665,28 @@
     initObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
+  // 临时诊断徽标：显示脚本版本与当前 pathname，判断脚本是否常驻
+  function showDiag() {
+    var b = document.getElementById('ndg-diag');
+    if (!b) {
+      b = document.createElement('div');
+      b.id = 'ndg-diag';
+      b.style.cssText = 'position:fixed;top:0;left:0;z-index:2147483647;background:#e00000;color:#fff;padding:2px 8px;font-size:11px;font-family:monospace;';
+      (document.body || document.documentElement).appendChild(b);
+    }
+    b.textContent = 'NGA-Dialogue v1.5.1 @ ' + location.pathname;
+  }
+
   // 监听 URL / 帖子内容变化：进入 read.php 时初始化，离开时清理。
   // 因为 NGA 是 SPA，列表→帖子是 pushState 跳转，脚本需常驻并自行感知。
   function watchUrl() {
     function tick() {
+      showDiag();
       var onPost = isPostPage() && document.querySelector('.postrow, #m_posts_c');
       if (onPost) ensureInit();
       else leavePost();
     }
+    tick();
     setInterval(tick, 400);
     window.addEventListener('popstate', tick);
     window.addEventListener('pageshow', tick);
