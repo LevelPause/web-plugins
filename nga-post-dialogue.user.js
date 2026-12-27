@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.2.0
+// @version      1.3.0
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -346,8 +346,26 @@
     }
     var pageCount = settings.expandPages < 0 ? -1 : settings.expandPages;
     savedScrollY = window.scrollY || 0;
-    expansionPromise = loadDomPages(pageCount);
+    expansionPromise = loadDomPages(pageCount).then(function (loaded) {
+      if (loaded > 0) return loaded;
+      // 首次打开 commonui 状态可能尚未就绪，延迟重试一次
+      return new Promise(function (resolve) {
+        setTimeout(function () { loadDomPages(pageCount).then(resolve); }, 2000);
+      });
+    }).then(function (loaded) {
+      if (loaded === 0) logExpansionDiagnostic();
+      return loaded;
+    });
     return expansionPromise;
+  }
+
+  function logExpansionDiagnostic() {
+    try {
+      var c = window.commonui;
+      console.warn('[NGA-Dialogue] 自动展开失败。commonui:', typeof c, c ? Object.keys(c).join(',') : '(无)');
+      if (c && c.pageBtn) console.warn('[NGA-Dialogue] pageBtn 方法:', Object.keys(c.pageBtn).join(','));
+      if (c && c.postArg) console.warn('[NGA-Dialogue] postArg.data 楼层数:', c.postArg.data ? Object.keys(c.postArg.data).length : '(无)');
+    } catch (e) {}
   }
 
   function getAllFloors() {
@@ -517,12 +535,19 @@
   /* ============================================================
    * 9. 内嵌回复（楼中楼）
    * ============================================================ */
+  var pidToLabel = {};
+
   function applyInlineReplies() {
     removeInlineReplies();
     if (!settings.inlineMode) return;
     var floors = collectFloorsDom();
     currentFloors = floors;
     var tree = buildTree(floors);
+
+    pidToLabel = {};
+    floors.forEach(function (f) {
+      pidToLabel[f.pid] = f.floor === 0 ? '楼主' : (f.floor >= 0 ? f.floor + '楼' : '?楼');
+    });
 
     // 根楼层保持可见，其余楼层隐藏后内嵌到其父楼层
     var isRoot = {};
@@ -579,10 +604,12 @@
       var label = c.floor === 0 ? '楼主' : (c.floor >= 0 ? c.floor + '楼' : '?楼');
       var head = document.createElement('div');
       head.className = 'ndg-inline-head';
+      var replyTo = c.targets[0] ? (pidToLabel[c.targets[0]] || '') : '';
       head.innerHTML =
         '<span class="ndg-floor">' + esc(label) + '</span>' +
         '<span class="ndg-author">' + esc(c.author || '匿名') + '</span>' +
-        (c.time ? '<span class="ndg-time">' + esc(fmtTime(c.time)) + '</span>' : '');
+        (c.time ? '<span class="ndg-time">' + esc(fmtTime(c.time)) + '</span>' : '') +
+        (replyTo ? '<span class="ndg-replyto">↩ ' + esc(replyTo) + '</span>' : '');
       item.appendChild(head);
       item.appendChild(renderInlineContent(c));
       var nested = tree.childrenMap[c.pid] || [];
@@ -596,6 +623,8 @@
     // 克隆原始正文，保留图片/表情，并清理 NGA 图片钩子 + 修复懒加载
     if (f.contentEl) {
       var clone = f.contentEl.cloneNode(true);
+      // 去掉引用/回复的原文（.quote 引用块）
+      clone.querySelectorAll('.quote, blockquote').forEach(function (q) { q.remove(); });
       clone.querySelectorAll('img').forEach(function (img) {
         var src = img.getAttribute('src') || '';
         var isSmile = (img.className || '').indexOf('smile') !== -1 || src.indexOf('/post/smile/') !== -1;
@@ -606,6 +635,11 @@
         img.removeAttribute('ondblclick');
         var real = img.getAttribute('data-srcorg') || img.getAttribute('data-srclazy');
         if (real && real !== 'about:blank') img.setAttribute('src', real);
+        var finalSrc = img.getAttribute('src') || '';
+        if (!finalSrc || finalSrc === 'about:blank') {
+          img.remove(); // 无实际图片的占位节点，直接移除
+          return;
+        }
         img.classList.add('ndg-inline-img');
         img.style.cssText = ''; // 清掉原站按旧布局算的内联尺寸
       });
@@ -727,6 +761,8 @@
       '.ndg-inline-body { margin-top: 6px; }',
       '.ndg-inline-item { border-top: 1px dashed #e4e6e9; padding: 6px 0; }',
       '.ndg-inline-head { font-size: 12px; margin-bottom: 3px; }',
+      '.ndg-replyto { font-size: 11px; color: #8a9199; margin-left: 6px; }',
+      '.ndg-inline-item .ndg-inline-item { margin-left: 12px; border-left: 2px solid #e4e6e9; padding-left: 8px; }',
       '.ndg-inline-img { display: block; max-width: 100%; max-height: 320px; object-fit: contain;',
       '  cursor: zoom-in; margin: 4px 0; border-radius: 4px; }',
       '.ndg-pop { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);',
