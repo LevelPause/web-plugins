@@ -117,7 +117,14 @@ function parsePage(text) {
 
   console.log('--- 前 6 楼 ---');
   all.slice(0, 6).forEach((f) =>
-    console.log('  ' + (f.floor === 0 ? '楼主' : f.floor + '楼') + ' pid=' + f.pid + ' author=' + (f.author || '?') + ' tg=' + f.targets.join(',')));
+    console.log('  ' + (f.floor === 0 ? '楼主' : f.floor + '楼') + ' pid=' + f.pid + ' author=' + (f.author || '?') + ' t=' + (f.time || 0) + ' tg=' + f.targets.join(',')));
+
+  // 目标命中率：多少引用目标指向了已拉取楼层（其余指向未拉取的其它页或楼主）
+  const pidSet = new Set(all.map((f) => f.pid).filter(Boolean));
+  const allTargets = [];
+  all.forEach((f) => f.targets.forEach((t) => allTargets.push(t)));
+  const matched = allTargets.filter((t) => pidSet.has(t)).length;
+  console.log('回复目标命中本页 pid:', matched + '/' + allTargets.length);
 
   // 断言
   if (!withTargets.length) {
