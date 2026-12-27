@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.1.0
+// @version      1.2.0
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -281,27 +281,44 @@
     return floors;
   }
 
+  var savedScrollY = 0;
+
+  // 等待 commonui.pageBtn.continueNext 就绪（首次打开时可能尚未初始化）
+  function waitForContinueNext() {
+    return new Promise(function (resolve) {
+      var tries = 0;
+      (function check() {
+        var c = window.commonui && window.commonui.pageBtn;
+        if (c && typeof c.continueNext === 'function') { resolve(c); return; }
+        if (++tries > 60) { resolve(null); return; } // 约 6s
+        setTimeout(check, 100);
+      })();
+    });
+  }
+
   // 触发 NGA 自身的「下一页」加载，把后续楼层加载进原页面 DOM；返回是否成功
   function loadDomNextPage() {
-    return new Promise(function (resolve) {
-      var c = window.commonui && window.commonui.pageBtn;
-      if (!c || typeof c.continueNext !== 'function') { resolve(false); return; }
-      var before = document.querySelectorAll('#m_posts_c tr.postrow, tr.postrow').length;
-      var finished = false;
-      function done(ok) {
-        if (finished) return;
-        finished = true;
-        clearTimeout(to);
-        clearInterval(iv);
-        resolve(ok);
-      }
-      var to = setTimeout(function () { done(false); }, 8000);
-      var iv = null;
-      try { c.continueNext(); } catch (e) { done(false); return; }
-      iv = setInterval(function () {
-        var after = document.querySelectorAll('#m_posts_c tr.postrow, tr.postrow').length;
-        if (after > before) done(true);
-      }, 250);
+    return waitForContinueNext().then(function (c) {
+      if (!c) return false;
+      return new Promise(function (resolve) {
+        var before = document.querySelectorAll('#m_posts_c tr.postrow, tr.postrow').length;
+        var finished = false;
+        function done(ok) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(to);
+          clearInterval(iv);
+          if (ok) setTimeout(function () { window.scrollTo(0, savedScrollY); }, 120);
+          resolve(ok);
+        }
+        var to = setTimeout(function () { done(false); }, 8000);
+        var iv = null;
+        try { c.continueNext(); } catch (e) { done(false); return; }
+        iv = setInterval(function () {
+          var after = document.querySelectorAll('#m_posts_c tr.postrow, tr.postrow').length;
+          if (after > before) done(true);
+        }, 250);
+      });
     });
   }
 
@@ -328,6 +345,7 @@
       return expansionPromise;
     }
     var pageCount = settings.expandPages < 0 ? -1 : settings.expandPages;
+    savedScrollY = window.scrollY || 0;
     expansionPromise = loadDomPages(pageCount);
     return expansionPromise;
   }
@@ -505,44 +523,98 @@
     var floors = collectFloorsDom();
     currentFloors = floors;
     var tree = buildTree(floors);
-    floors.forEach(function (f) {
-      var children = tree.childrenMap[f.pid] || [];
-      if (!children.length || !f.row) return;
-      var contentEl = f.contentEl || (f.row ? getContentEl(f.row) : null);
-      if (!contentEl) return;
 
-      var block = document.createElement('div');
-      block.className = 'ndg-inline';
-      var toggle = document.createElement('button');
-      toggle.className = 'ndg-inline-toggle';
-      toggle.textContent = '📎 ' + children.length + ' 条回复';
-      var body = document.createElement('div');
-      body.className = 'ndg-inline-body';
-      body.style.display = 'none';
-      children.forEach(function (ci) {
-        var c = floors[ci];
-        var item = document.createElement('div');
-        item.className = 'ndg-inline-item';
-        var label = c.floor === 0 ? '楼主' : (c.floor >= 0 ? c.floor + '楼' : '?楼');
-        item.innerHTML =
-          '<span class="ndg-floor">' + esc(label) + '</span>' +
-          '<span class="ndg-author">' + esc(c.author || '匿名') + '</span>' +
-          (c.time ? '<span class="ndg-time">' + esc(fmtTime(c.time)) + '</span>' : '') +
-          '<div class="ndg-text">' + esc(c.preview || '') + '</div>';
-        body.appendChild(item);
-      });
-      toggle.addEventListener('click', function () {
-        body.style.display = body.style.display === 'none' ? '' : 'none';
-      });
-      block.appendChild(toggle);
-      block.appendChild(body);
-      contentEl.insertAdjacentElement('afterend', block);
-
-      children.forEach(function (ci) {
-        var c = floors[ci];
-        if (c.row) c.row.style.display = 'none';
-      });
+    // 根楼层保持可见，其余楼层隐藏后内嵌到其父楼层
+    var isRoot = {};
+    tree.roots.forEach(function (i) { isRoot[i] = true; });
+    floors.forEach(function (f, i) {
+      if (f.row && !isRoot[i]) f.row.style.display = 'none';
     });
+
+    tree.roots.forEach(function (i) {
+      injectInline(floors, tree, i);
+    });
+  }
+
+  function injectInline(floors, tree, i) {
+    var f = floors[i];
+    var children = tree.childrenMap[f.pid] || [];
+    if (!children.length || !f.row) return;
+    var contentEl = f.contentEl || (f.row ? getContentEl(f.row) : null);
+    if (!contentEl) return;
+
+    var block = document.createElement('div');
+    block.className = 'ndg-inline';
+    var toggle = document.createElement('button');
+    toggle.className = 'ndg-inline-toggle';
+    toggle.textContent = '📎 ' + countInline(floors, tree, i) + ' 条回复';
+    var body = document.createElement('div');
+    body.className = 'ndg-inline-body';
+    body.style.display = 'none';
+    body.appendChild(buildInlineItems(floors, tree, children));
+    toggle.addEventListener('click', function () {
+      body.style.display = body.style.display === 'none' ? '' : 'none';
+    });
+    block.appendChild(toggle);
+    block.appendChild(body);
+    contentEl.insertAdjacentElement('afterend', block);
+  }
+
+  function countInline(floors, tree, i) {
+    var n = 0;
+    (function walk(idx) {
+      var ch = tree.childrenMap[floors[idx].pid] || [];
+      n += ch.length;
+      ch.forEach(walk);
+    })(i);
+    return n;
+  }
+
+  function buildInlineItems(floors, tree, indices) {
+    var frag = document.createDocumentFragment();
+    indices.forEach(function (i) {
+      var c = floors[i];
+      var item = document.createElement('div');
+      item.className = 'ndg-inline-item';
+      var label = c.floor === 0 ? '楼主' : (c.floor >= 0 ? c.floor + '楼' : '?楼');
+      var head = document.createElement('div');
+      head.className = 'ndg-inline-head';
+      head.innerHTML =
+        '<span class="ndg-floor">' + esc(label) + '</span>' +
+        '<span class="ndg-author">' + esc(c.author || '匿名') + '</span>' +
+        (c.time ? '<span class="ndg-time">' + esc(fmtTime(c.time)) + '</span>' : '');
+      item.appendChild(head);
+      item.appendChild(renderInlineContent(c));
+      var nested = tree.childrenMap[c.pid] || [];
+      if (nested.length) item.appendChild(buildInlineItems(floors, tree, nested)); // 递归楼中楼
+      frag.appendChild(item);
+    });
+    return frag;
+  }
+
+  function renderInlineContent(f) {
+    // 克隆原始正文，保留图片/表情，并清理 NGA 图片钩子 + 修复懒加载
+    if (f.contentEl) {
+      var clone = f.contentEl.cloneNode(true);
+      clone.querySelectorAll('img').forEach(function (img) {
+        var src = img.getAttribute('src') || '';
+        var isSmile = (img.className || '').indexOf('smile') !== -1 || src.indexOf('/post/smile/') !== -1;
+        if (isSmile) return; // 表情图原样保留
+        img.removeAttribute('onload');
+        img.removeAttribute('onerror');
+        img.removeAttribute('onclick');
+        img.removeAttribute('ondblclick');
+        var real = img.getAttribute('data-srcorg') || img.getAttribute('data-srclazy');
+        if (real && real !== 'about:blank') img.setAttribute('src', real);
+        img.classList.add('ndg-inline-img');
+        img.style.cssText = ''; // 清掉原站按旧布局算的内联尺寸
+      });
+      return clone;
+    }
+    var div = document.createElement('div');
+    div.className = 'ndg-text';
+    div.textContent = f.preview || '';
+    return div;
   }
 
   function removeInlineReplies() {
@@ -594,7 +666,8 @@
   function isPostPage() { return location.pathname.indexOf('read.php') !== -1; }
 
   function cleanupOnLeave() {
-    if (isPostPage()) return;
+    // URL 不再是帖子页，或帖子楼层已不在 DOM → 清理
+    if (isPostPage() && document.querySelector('.postrow, #m_posts_c')) return;
     ['nga-dlg-btn', 'nga-dlg-panel', 'nga-dlg-settings-pop'].forEach(function (id) {
       var el = document.getElementById(id);
       if (el) el.remove();
@@ -653,6 +726,9 @@
       '.ndg-inline-toggle { border: none; background: none; color: #2f6db3; font-size: 12px; cursor: pointer; padding: 0; }',
       '.ndg-inline-body { margin-top: 6px; }',
       '.ndg-inline-item { border-top: 1px dashed #e4e6e9; padding: 6px 0; }',
+      '.ndg-inline-head { font-size: 12px; margin-bottom: 3px; }',
+      '.ndg-inline-img { display: block; max-width: 100%; max-height: 320px; object-fit: contain;',
+      '  cursor: zoom-in; margin: 4px 0; border-radius: 4px; }',
       '.ndg-pop { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);',
       '  z-index: 2147483002; background: #fff; border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.2);',
       '  padding: 16px; width: 300px; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }',
@@ -687,9 +763,17 @@
     started = true;
     mountButton();
     wireNavigationGuard();
+    // 内嵌图片点击放大
+    document.addEventListener('click', function (e) {
+      var img = e.target && e.target.closest ? e.target.closest('img.ndg-inline-img') : null;
+      if (!img) return;
+      var full = img.getAttribute('data-srcorg') || img.getAttribute('src');
+      if (full && full !== 'about:blank') window.open(full, '_blank');
+    }, true);
     if (settings.inlineMode) applyInlineReplies();
     // 自动展开：把后续页加载进原页面（新楼层的内嵌由 watchNewFloors 动态处理）
     triggerExpansion().then(function (loaded) {
+      window.scrollTo(0, savedScrollY); // 保持焦点在首楼
       if (loaded > 0 && settings.inlineMode) applyInlineReplies();
     });
     watchNewFloors();
