@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.4.0
+// @version      1.4.1
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -20,6 +20,8 @@
 
 (function () {
   'use strict';
+
+  console.log('[NGA-Dialogue] 注入: ' + location.pathname + location.search);
 
   var SETTINGS_KEY = 'ngaDialogueSettings';
   var FLOORS_PER_PAGE = 20;
