@@ -19,7 +19,8 @@ if (!/ngapassportuid=/i.test(COOKIE)) {
   console.log('WARN: Cookie 未含 ngaPassportUid，可能未登录或复制不完整');
 }
 if (!/ngapassportcid=/i.test(COOKIE)) {
-  console.log('INFO: Cookie 未含 ngaPassportCid（部分登录方式不写此字段，可忽略）');
+  console.log('WARN: Cookie 未含 ngaPassportCid —— 它是 HttpOnly 鉴权 Cookie，document.cookie 拿不到；');
+  console.log('      请从 DevTools Network 标签复制请求头里完整的 Cookie（含 HttpOnly），否则会 403');
 }
 
 // 从 userscript 提取纯函数（这些函数没有 DOM 依赖，可在 Node 里跑）
