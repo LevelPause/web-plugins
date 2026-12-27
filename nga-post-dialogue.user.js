@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.5.3
+// @version      1.5.4
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -648,7 +648,6 @@
       var el = document.getElementById(id);
       if (el) el.remove();
     });
-    started = false;
     expansionPromise = null;
     if (initObserver) { initObserver.disconnect(); initObserver = null; }
   }
@@ -826,41 +825,42 @@
     bar.querySelector('#ndg-tb-dialogue').addEventListener('click', openPanel);
   }
 
-  var started = false;
-  var lastStartState = '';
+  var imageClickWired = false;
+  var newFloorsObserver = null;
   function start() {
-    var st = 'started=' + started + ', isPost=' + isPostPage() +
-      ', postrow=' + document.querySelectorAll('tr.postrow').length +
-      ', pagebtop=' + (document.getElementById('pagebtop') ? 'Y' : 'N');
-    if (st !== lastStartState) {
-      lastStartState = st;
-      console.log('[NGA-Dialogue] start 状态: ' + st);
-    }
-    if (started) return true;
     if (!isPostPage()) return false;
     if (!document.querySelector('#m_posts_c tr.postrow, tr.postrow')) return false;
-    started = true;
+
+    // 幂等：工具栏若被 NGA 重渲染移除，就重新挂载
+    var firstMount = !document.getElementById('ndg-toolbar') && !document.getElementById('nga-dlg-btn');
     mountToolbar();
-    // 内嵌图片点击放大
-    document.addEventListener('click', function (e) {
-      var img = e.target && e.target.closest ? e.target.closest('img.ndg-inline-img') : null;
-      if (!img) return;
-      var full = img.getAttribute('data-srcorg') || img.getAttribute('src');
-      if (full && full !== 'about:blank') window.open(full, '_blank');
-    }, true);
-    try {
-      if (settings.inlineMode) applyInlineReplies();
-    } catch (e) {
-      console.error('[NGA-Dialogue] applyInlineReplies 出错：', e);
+    if (firstMount) {
+      console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloorsDom().length + ' 层');
     }
-    watchNewFloors();
-    console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloorsDom().length + ' 层');
+
+    if (!imageClickWired) {
+      imageClickWired = true;
+      document.addEventListener('click', function (e) {
+        var img = e.target && e.target.closest ? e.target.closest('img.ndg-inline-img') : null;
+        if (!img) return;
+        var full = img.getAttribute('data-srcorg') || img.getAttribute('src');
+        if (full && full !== 'about:blank') window.open(full, '_blank');
+      }, true);
+    }
+
+    if (settings.inlineMode && !document.querySelector('.ndg-inline')) {
+      try { applyInlineReplies(); } catch (e) {
+        console.error('[NGA-Dialogue] applyInlineReplies 出错：', e);
+      }
+    }
+
+    if (!newFloorsObserver) newFloorsObserver = watchNewFloors();
     return true;
   }
 
   function watchNewFloors() {
     var timer = null;
-    new MutationObserver(function (muts) {
+    var obs = new MutationObserver(function (muts) {
       for (var i = 0; i < muts.length; i++) {
         var added = muts[i].addedNodes;
         for (var j = 0; j < added.length; j++) {
@@ -877,7 +877,9 @@
           }
         }
       }
-    }).observe(document.body, { childList: true, subtree: true });
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    return obs;
   }
 
   watchUrl();
