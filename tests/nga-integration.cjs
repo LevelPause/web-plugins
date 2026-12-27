@@ -13,11 +13,13 @@ if (!COOKIE || !TID) {
   process.exit(0);
 }
 
-// Cookie 校验：NGA 现在用 passport 登录，Cookie 必须含这两个字段
-if (!/ngapassportuid=/i.test(COOKIE) || !/ngapassportcid=/i.test(COOKIE)) {
-  console.error('FAIL: Cookie 缺少 ngaPassportUid / ngaPassportCid（NGA 现在用 passport 登录）。');
-  console.error('请在已登录的 bbs.nga.cn 页面 F12 控制台执行 document.cookie，复制**完整**结果作为 NGA_COOKIE。');
-  process.exit(1);
+// Cookie 提示：passport 登录通常含 ngaPassportUid/ngaPassportCid，但不同登录方式可能不同。
+// 不硬性阻断，继续请求以拿到 NGA 的真实响应体（403 时打印具体错误）。
+if (!/ngapassportuid=/i.test(COOKIE)) {
+  console.log('WARN: Cookie 未含 ngaPassportUid，可能未登录或复制不完整');
+}
+if (!/ngapassportcid=/i.test(COOKIE)) {
+  console.log('INFO: Cookie 未含 ngaPassportCid（部分登录方式不写此字段，可忽略）');
 }
 
 // 从 userscript 提取纯函数（这些函数没有 DOM 依赖，可在 Node 里跑）
