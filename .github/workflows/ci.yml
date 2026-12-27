@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Syntax check userscripts
+        run: |
+          set -euo pipefail
+          for f in *.user.js; do
+            echo "::checking $f"
+            node --check "$f"
+          done
+
+      - name: Verify bilibili MD5 implementation
+        run: |
+          node -e '
+            const fs = require("fs");
+            const src = fs.readFileSync("bilibili-home-dual-column.user.js", "utf8");
+            const s = src.indexOf("function md5(string)");
+            const e = src.indexOf("/* ====", s);
+            eval(src.slice(s, e));
+            const vec = { "": "d41d8cd98f00b204e9800998ecf8427e", "abc": "900150983cd24fb0d6963f7d28e17f72" };
+            for (const [k, v] of Object.entries(vec)) {
+              if (md5(k) !== v) { console.error("md5 mismatch for " + JSON.stringify(k)); process.exit(1); }
+            }
+            console.log("md5 ok");
+          '
+
+      - name: Verify NGA dialogue tree logic
+        run: |
+          node -e '
+            const fs = require("fs");
+            const src = fs.readFileSync("nga-post-dialogue.user.js", "utf8");
+            function grab(n){const a=src.indexOf("function "+n+"(");const b=src.indexOf("\n  /* ====",a);return src.slice(a,b);}
+            eval(grab("buildTree"));
+            const floors = [
+              { pid: "0", floor: 0, targets: [] },
+              { pid: "100", floor: 1, targets: ["0"] },
+              { pid: "200", floor: 2, targets: ["100"] },
+              { pid: "300", floor: 3, targets: [] }
+            ];
+            const tree = buildTree(floors);
+            if (JSON.stringify(tree.roots) !== JSON.stringify([0, 3])) { console.error("tree roots wrong"); process.exit(1); }
+            console.log("tree ok");
+          '

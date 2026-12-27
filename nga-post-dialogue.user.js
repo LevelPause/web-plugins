@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      0.3.0
-// @description  把 NGA 帖子里「隔空回复」整理成对话（树）视图：引用/回复集中到被回复楼层下面，多回复串成对话列表。
+// @version      1.0.0
+// @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
 // @supportURL   https://github.com/LevelPause/web-plugins/issues
@@ -16,10 +16,30 @@
 (function () {
   'use strict';
 
-  var BUILTIN_STYLE_ID = 'nga-dialogue-style';
+  var SETTINGS_KEY = 'ngaDialogueSettings';
+  var FLOORS_PER_PAGE = 20;
 
   /* ============================================================
-   * 工具
+   * 1. 设置
+   * ============================================================ */
+  function loadSettings() {
+    var def = { autoExpand: true, expandPages: 5, inlineMode: false };
+    try {
+      var s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+      return {
+        autoExpand: s.autoExpand != null ? !!s.autoExpand : def.autoExpand,
+        expandPages: s.expandPages != null ? Number(s.expandPages) : def.expandPages,
+        inlineMode: s.inlineMode != null ? !!s.inlineMode : def.inlineMode
+      };
+    } catch (e) { return def; }
+  }
+  function saveSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {}
+  }
+  var settings = loadSettings();
+
+  /* ============================================================
+   * 2. 工具
    * ============================================================ */
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -27,44 +47,139 @@
     });
   }
 
-  function injectStyle() {
-    if (document.getElementById(BUILTIN_STYLE_ID)) return;
-    var style = document.createElement('style');
-    style.id = BUILTIN_STYLE_ID;
-    style.textContent = [
-      '#nga-dlg-btn { position: fixed; right: 18px; bottom: 24px; z-index: 2147483000;',
-      '  padding: 8px 14px; font-size: 13px; cursor: pointer; color: #fff;',
-      '  background: #2f6db3; border: none; border-radius: 18px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }',
-      '#nga-dlg-btn:hover { background: #26598f; }',
-      '#nga-dlg-panel { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 92vw;',
-      '  z-index: 2147483001; background: #f7f8fa; box-shadow: -2px 0 12px rgba(0,0,0,.18);',
-      '  display: flex; flex-direction: column; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }',
-      '#nga-dlg-head { padding: 12px 14px; background: #fff; border-bottom: 1px solid #e4e6e9;',
-      '  display: flex; align-items: center; gap: 8px; }',
-      '#nga-dlg-head b { font-size: 14px; color: #1a1c1e; }',
-      '#nga-dlg-head .nga-dlg-meta { font-size: 12px; color: #8a9199; }',
-      '#nga-dlg-close { margin-left: auto; border: none; background: none; font-size: 20px; cursor: pointer; color: #8a9199; }',
-      '#nga-dlg-body { flex: 1; overflow-y: auto; padding: 10px 12px 40px; }',
-      '.ndg-node { margin: 4px 0; padding: 6px 8px; background: #fff; border-radius: 6px;',
-      '  border-left: 3px solid #c9d4df; cursor: pointer; transition: background .1s; }',
-      '.ndg-node:hover { background: #eef4fb; }',
-      '.ndg-node.ndg-root { border-left-color: #2f6db3; }',
-      '.ndg-node.ndg-op { border-left-color: #e07a8a; }',
-      '.ndg-floor { font-size: 12px; color: #2f6db3; font-weight: 600; margin-right: 6px; }',
-      '.ndg-author { font-size: 12px; color: #4a5057; }',
-      '.ndg-time { font-size: 11px; color: #8a9199; margin-left: 6px; }',
-      '.ndg-reply-count { font-size: 11px; color: #e07a8a; margin-left: 6px; }',
-      '.ndg-text { font-size: 12px; color: #6a7077; margin-top: 3px; line-height: 1.45;',
-      '  word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }',
-      '.ndg-empty { padding: 40px 12px; text-align: center; color: #8a9199; font-size: 13px; }',
-      '.ndg-flash { animation: ndg-flash 1.4s ease; }',
-      '@keyframes ndg-flash { 0%,100% { background: transparent; } 30% { background: #ffe08a; } }'
-    ].join('\n');
-    (document.head || document.documentElement).appendChild(style);
+  function fmtTime(sec) {
+    if (!sec) return '';
+    var d = new Date(sec * 1000);
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+           ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function unescapeEntities(s) {
+    return String(s)
+      .replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ');
+  }
+
+  function currentTid() {
+    var m = location.search.match(/(?:^|[?&])tid=(\d+)/);
+    return m ? m[1] : '';
   }
 
   /* ============================================================
-   * 楼层解析
+   * 3. UBB 解析（用于 JSON 拉回来的原始正文）
+   * ============================================================ */
+  function extractTargetsFromUbb(content) {
+    if (!content) return [];
+    var targets = [];
+    var re = /\[pid=(\d+)(?:,|\])/g;
+    var m;
+    while ((m = re.exec(content))) {
+      if (targets.indexOf(m[1]) === -1) targets.push(m[1]);
+    }
+    return targets;
+  }
+
+  function previewFromUbb(content) {
+    if (!content) return '';
+    var s = content.replace(/\[quote\][\s\S]*?\[\/quote\]/gi, '');
+    s = s.replace(/\[[^\]]*\]/g, '');
+    s = unescapeEntities(s);
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  /* ============================================================
+   * 4. JSON 分页拉取（read.php?tid=&page=&__output=11，UTF-8）
+   * ============================================================ */
+  function locateData(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    if (obj.__R || obj.__T || obj.__U) return obj;
+    if (obj.data) return locateData(obj.data);
+    if (obj.result) return locateData(obj.result);
+    return obj;
+  }
+
+  function sanitizeJson(text) {
+    // NGA 的 JSON 偶有未加引号的 key、以及字符串内的控制字符
+    var s = text.replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3');
+    s = s.replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f]/g, ' ');
+    return s;
+  }
+
+  function parseNgaJson(text) {
+    var data;
+    try { data = JSON.parse(text); }
+    catch (e1) {
+      try { data = JSON.parse(sanitizeJson(text)); }
+      catch (e2) { throw e2; }
+    }
+    return locateData(data);
+  }
+
+  function extractFloorsFromJson(d) {
+    if (!d) return [];
+    var users = d.__U || {};
+    var replies = d.__R;
+    if (!replies) return [];
+    var list = Array.isArray(replies)
+      ? replies
+      : Object.keys(replies).map(function (k) { return replies[k]; });
+    var floors = [];
+    list.forEach(function (r) {
+      if (!r || typeof r !== 'object') return;
+      var pid = r.pid != null ? String(r.pid) : '';
+      var authorid = r.authorid;
+      var author = r.author;
+      if (!author && authorid != null && users[authorid]) {
+        author = users[authorid].username || users[authorid].nickname || users[authorid].name || '';
+      }
+      var content = typeof r.content === 'string' ? r.content : '';
+      var time = r.postdatetimestamp != null ? parseInt(r.postdatetimestamp, 10) : 0;
+      floors.push({
+        pid: pid,
+        floor: r.lou != null ? parseInt(r.lou, 10) : -1,
+        author: author || '',
+        time: time || 0,
+        targets: extractTargetsFromUbb(content),
+        preview: previewFromUbb(content),
+        row: null
+      });
+    });
+    return floors;
+  }
+
+  function fetchPageJson(tid, page) {
+    var url = location.origin + '/read.php?tid=' + tid + '&page=' + page + '&__output=11';
+    return fetch(url, { credentials: 'include' }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.text();
+    }).then(function (text) {
+      return extractFloorsFromJson(parseNgaJson(text));
+    });
+  }
+
+  function expandPages(tid, pageCount) {
+    // pageCount: -1 = 全部；N = 展开 N 页
+    var all = [];
+    var page = 2;
+    var fetched = 0;
+    function step() {
+      return fetchPageJson(tid, page).then(function (floors) {
+        if (!floors.length) return all;
+        all = all.concat(floors);
+        fetched++;
+        if (pageCount >= 0 && fetched >= pageCount) return all;   // 达到 N 页
+        if (floors.length < FLOORS_PER_PAGE) return all;          // 最后一页
+        page++;
+        return step();
+      });
+    }
+    return step();
+  }
+
+  /* ============================================================
+   * 5. 第 1 页楼层（DOM / commonui，最稳）
    * ============================================================ */
   function extractFloorNo(row) {
     var m = (row.id || '').match(/post1strow(\d+)/);
@@ -78,7 +193,6 @@
   }
 
   function extractPid(row) {
-    // 楼层自身的永久链接 a[name^="l"] 最可靠（首楼 href 为 #pid0Anchor）
     var link = row.querySelector('a[name^="l"][href*="#pid"]') ||
                row.querySelector('a[href*="#pid"]');
     if (link) {
@@ -91,8 +205,6 @@
       var m2 = (anchor.id || '').match(/^pid(\d+)Anchor$/i);
       if (m2) return m2[1];
     }
-    var dp = row.getAttribute('data-pid');
-    if (dp) return String(dp);
     return '';
   }
 
@@ -102,7 +214,6 @@
   }
 
   function getContentEl(row) {
-    // 不能用 [id^="postcontent"] 兜底：会命中包装层 span#postcontentandsubject（不是正文）
     return row.querySelector('p.postcontent, p[id^="postcontent"]');
   }
 
@@ -113,10 +224,6 @@
       var href = a.getAttribute('href') || '';
       var m = href.match(/#pid(\d+)Anchor/i) || href.match(/[?&]pid=(\d+)/);
       if (m) targets.push(m[1]);
-    });
-    contentEl.querySelectorAll('[data-pid]').forEach(function (el) {
-      var p = el.getAttribute('data-pid');
-      if (p) targets.push(String(p));
     });
     var seen = {};
     var out = [];
@@ -131,22 +238,20 @@
     return clone.textContent.replace(/\s+/g, ' ').trim();
   }
 
-  function collectFloors() {
+  function collectFloorsDom() {
     var floors = [];
-    // 优先用官方数据 commonui.postArg.data：pid / 内容元素 / 作者都现成，最可靠
     var arg = (window.commonui && window.commonui.postArg && window.commonui.postArg.data) || null;
     if (arg) {
       Object.keys(arg).forEach(function (k) {
-        if (k.indexOf('_') === 0 || k === 'sts' || k === 'def') return; // 剔除贴条/热帖等非楼层
+        if (k.indexOf('_') === 0 || k === 'sts' || k === 'def') return;
         var item = arg[k];
         if (!item) return;
-        var contentEl = item.contentC; // 官方直接给出的正文元素（诊断确认是 p#postcontent{N}）
+        var contentEl = item.contentC;
         var row = item.pC && item.pC.closest ? item.pC.closest('tr') : null;
         if (!row && contentEl && contentEl.closest) row = contentEl.closest('tr');
         if (!contentEl && row) contentEl = getContentEl(row);
-        var pid = item.pid != null ? String(item.pid) : (row ? extractPid(row) : '');
         floors.push({
-          pid: pid,
+          pid: item.pid != null ? String(item.pid) : (row ? extractPid(row) : ''),
           floor: row ? extractFloorNo(row) : -1,
           author: row ? extractAuthor(row) : '',
           time: item.postTime || 0,
@@ -157,13 +262,13 @@
       });
       if (floors.length) return floors;
     }
-    // DOM 兜底（commonui 不可用时）
     document.querySelectorAll('#m_posts_c tr.postrow, tr.postrow').forEach(function (row) {
       var contentEl = getContentEl(row);
       floors.push({
         pid: extractPid(row),
         floor: extractFloorNo(row),
         author: extractAuthor(row),
+        time: 0,
         targets: extractTargets(contentEl),
         preview: contentPreview(contentEl),
         row: row
@@ -172,22 +277,34 @@
     return floors;
   }
 
+  function getAllFloors() {
+    var floors = collectFloorsDom();
+    var tid = currentTid();
+    if (!tid || !settings.autoExpand || settings.expandPages === 0) return Promise.resolve(floors);
+    var pageCount = settings.expandPages < 0 ? -1 : settings.expandPages;
+    return expandPages(tid, pageCount).then(function (more) {
+      return floors.concat(more);
+    }).catch(function (e) {
+      console.warn('[NGA-Dialogue] 分页展开失败：', e);
+      return floors;
+    });
+  }
+
   /* ============================================================
-   * 建树（哈希表 + 链表：被回复 pid -> 回复它的楼层列表）
+   * 6. 建树（哈希表 + 链表：被回复 pid -> 回复它的楼层）
    * ============================================================ */
   function buildTree(floors) {
-    var pidSet = {}; // 本页所有楼层 pid，用于判断「目标楼层是否在本页」
+    var pidSet = {};
     floors.forEach(function (f) { if (f.pid !== '') pidSet[f.pid] = 1; });
 
-    var childrenMap = {}; // targetPid -> [floor index]（被回复楼层 -> 回复它的楼层）
+    var childrenMap = {};
     floors.forEach(function (f, i) {
       if (f.targets.length) {
-        var t = f.targets[0]; // 主引用目标
+        var t = f.targets[0];
         if (pidSet[t]) (childrenMap[t] = childrenMap[t] || []).push(i);
       }
     });
 
-    // 根 = 楼主(0楼) + 没有父楼层的楼层（没回复任何本页楼层）
     var roots = [];
     floors.forEach(function (f, i) {
       var hasParent = f.targets.length && pidSet[f.targets[0]];
@@ -197,16 +314,8 @@
   }
 
   /* ============================================================
-   * 渲染对话树
+   * 7. 渲染对话树（面板）
    * ============================================================ */
-  function fmtTime(sec) {
-    if (!sec) return '';
-    var d = new Date(sec * 1000);
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
-           ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-  }
-
   function renderTree(floors, tree) {
     var html = '';
     var visited = {};
@@ -231,7 +340,7 @@
 
     function walk(indices, depth) {
       indices.forEach(function (i) {
-        if (visited[i]) return; // 防环
+        if (visited[i]) return;
         visited[i] = true;
         var f = floors[i];
         html += nodeHTML(f, depth, depth === 0);
@@ -245,7 +354,6 @@
 
     walk(tree.roots, 0);
 
-    // 还没被串进树里的楼层（有主引用但目标不在本页，或孤楼）补在末尾
     var leftovers = [];
     floors.forEach(function (f, i) { if (!visited[i]) leftovers.push(i); });
     if (leftovers.length) {
@@ -256,52 +364,251 @@
       });
     }
 
-    return { html: html, edgeCount: edgeCount, shown: Object.keys(visited).length };
+    return { html: html, edgeCount: edgeCount };
   }
 
   /* ============================================================
-   * 面板
+   * 8. 对话面板
    * ============================================================ */
   function jumpToFloor(floors, pid) {
     var row = null;
     for (var i = 0; i < floors.length; i++) {
-      if (floors[i].pid === pid) { row = floors[i].row; break; }
+      if (floors[i].pid === pid && floors[i].row) { row = floors[i].row; break; }
     }
     if (!row) return;
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
     row.classList.remove('ndg-flash');
-    void row.offsetWidth; // 重新触发动画
+    void row.offsetWidth;
     row.classList.add('ndg-flash');
   }
 
+  var currentFloors = [];
+
   function openPanel() {
     injectStyle();
-    var floors = collectFloors();
-    var tree = buildTree(floors);
-    var rendered = renderTree(floors, tree);
+    var panel = ensurePanel();
+    panel.querySelector('#nga-dlg-body').innerHTML =
+      '<div class="ndg-empty"><span class="ndg-spinner"></span>加载中…</div>';
+    getAllFloors().then(function (floors) {
+      currentFloors = floors;
+      var tree = buildTree(floors);
+      var rendered = renderTree(floors, tree);
+      var meta = panel.querySelector('.nga-dlg-meta');
+      if (meta) meta.textContent = floors.length + ' 层 · ' + rendered.edgeCount + ' 条回复关系';
+      panel.querySelector('#nga-dlg-body').innerHTML = floors.length ? rendered.html : '<div class="ndg-empty">未找到楼层</div>';
+    });
+  }
 
-    var old = document.getElementById('nga-dlg-panel');
-    if (old) old.remove();
-
-    var panel = document.createElement('div');
+  function ensurePanel() {
+    var panel = document.getElementById('nga-dlg-panel');
+    if (panel) return panel;
+    panel = document.createElement('div');
     panel.id = 'nga-dlg-panel';
     panel.innerHTML =
       '<div id="nga-dlg-head">' +
         '<b>对话视图</b>' +
-        '<span class="nga-dlg-meta">' + floors.length + ' 层 · ' + rendered.edgeCount + ' 条回复关系</span>' +
+        '<span class="nga-dlg-meta"></span>' +
+        '<button class="ndg-head-btn" id="nga-dlg-inline" title="内嵌回复（楼中楼）">📥 内嵌</button>' +
+        '<button class="ndg-head-btn" id="nga-dlg-settings" title="设置">⚙</button>' +
         '<button id="nga-dlg-close" title="关闭">&times;</button>' +
       '</div>' +
-      '<div id="nga-dlg-body">' + (floors.length ? rendered.html : '<div class="ndg-empty">未找到楼层</div>') + '</div>';
-
+      '<div id="nga-dlg-body"></div>';
     document.body.appendChild(panel);
 
     panel.querySelector('#nga-dlg-close').addEventListener('click', function () { panel.remove(); });
+    panel.querySelector('#nga-dlg-settings').addEventListener('click', openSettings);
+    panel.querySelector('#nga-dlg-inline').addEventListener('click', function () {
+      settings.inlineMode = !settings.inlineMode;
+      saveSettings();
+      updateInlineState();
+    });
     panel.querySelector('#nga-dlg-body').addEventListener('click', function (e) {
       var node = e.target.closest('.ndg-node');
-      if (node) jumpToFloor(floors, node.getAttribute('data-pid'));
+      if (node) jumpToFloor(currentFloors, node.getAttribute('data-pid'));
+    });
+    return panel;
+  }
+
+  /* ============================================================
+   * 9. 内嵌回复（楼中楼）
+   * ============================================================ */
+  function applyInlineReplies() {
+    removeInlineReplies();
+    if (!settings.inlineMode) return;
+    getAllFloors().then(function (floors) {
+      currentFloors = floors;
+      var tree = buildTree(floors);
+      var hiddenRows = [];
+      floors.forEach(function (f) {
+        var children = tree.childrenMap[f.pid] || [];
+        if (!children.length || !f.row) return;
+        var contentEl = getContentEl(f.row);
+        if (!contentEl) return;
+
+        var block = document.createElement('div');
+        block.className = 'ndg-inline';
+        var toggle = document.createElement('button');
+        toggle.className = 'ndg-inline-toggle';
+        toggle.textContent = '📎 ' + children.length + ' 条回复';
+        var body = document.createElement('div');
+        body.className = 'ndg-inline-body';
+        body.style.display = 'none';
+        children.forEach(function (ci) {
+          var c = floors[ci];
+          var item = document.createElement('div');
+          item.className = 'ndg-inline-item';
+          var label = c.floor === 0 ? '楼主' : (c.floor >= 0 ? c.floor + '楼' : '?楼');
+          item.innerHTML =
+            '<span class="ndg-floor">' + esc(label) + '</span>' +
+            '<span class="ndg-author">' + esc(c.author || '匿名') + '</span>' +
+            (c.time ? '<span class="ndg-time">' + esc(fmtTime(c.time)) + '</span>' : '') +
+            '<div class="ndg-text">' + esc(c.preview || '') + '</div>';
+          body.appendChild(item);
+        });
+        toggle.addEventListener('click', function () {
+          body.style.display = body.style.display === 'none' ? '' : 'none';
+        });
+        block.appendChild(toggle);
+        block.appendChild(body);
+        contentEl.insertAdjacentElement('afterend', block);
+
+        children.forEach(function (ci) {
+          var c = floors[ci];
+          if (c.row) { c.row.style.display = 'none'; hiddenRows.push(c.row); }
+        });
+      });
     });
   }
 
+  function removeInlineReplies() {
+    document.querySelectorAll('.ndg-inline').forEach(function (n) { n.remove(); });
+    document.querySelectorAll('#m_posts_c tr.postrow[style*="none"], tr.postrow[style*="none"]').forEach(function (r) {
+      r.style.display = '';
+    });
+  }
+
+  function updateInlineState() {
+    var btn = document.querySelector('#nga-dlg-inline');
+    if (btn) btn.classList.toggle('ndg-active', settings.inlineMode);
+    applyInlineReplies();
+  }
+
+  /* ============================================================
+   * 10. 设置弹窗
+   * ============================================================ */
+  function openSettings() {
+    var old = document.getElementById('nga-dlg-settings-pop');
+    if (old) { old.remove(); return; }
+    var pop = document.createElement('div');
+    pop.id = 'nga-dlg-settings-pop';
+    pop.className = 'ndg-pop';
+    pop.innerHTML =
+      '<div class="ndg-pop-title">对话视图设置</div>' +
+      '<label class="ndg-pop-row"><input type="checkbox" id="ndg-set-auto"' + (settings.autoExpand ? ' checked' : '') + '> 自动展开分页</label>' +
+      '<label class="ndg-pop-row">展开页数：<input type="number" id="ndg-set-pages" value="' + esc(settings.expandPages) + '" style="width:70px"> <span class="ndg-pop-hint">（0=不展开，-1=全部）</span></label>' +
+      '<div class="ndg-pop-actions">' +
+        '<button id="ndg-set-save" class="ndg-head-btn">保存并重新加载</button>' +
+        '<button id="ndg-set-cancel" class="ndg-head-btn">取消</button>' +
+      '</div>';
+    document.body.appendChild(pop);
+
+    pop.querySelector('#ndg-set-save').addEventListener('click', function () {
+      settings.autoExpand = pop.querySelector('#ndg-set-auto').checked;
+      settings.expandPages = parseInt(pop.querySelector('#ndg-set-pages').value, 10) || 0;
+      saveSettings();
+      pop.remove();
+      openPanel();
+    });
+    pop.querySelector('#ndg-set-cancel').addEventListener('click', function () { pop.remove(); });
+  }
+
+  /* ============================================================
+   * 11. 导航离开时清理（返回列表页后不残留按钮/面板）
+   * ============================================================ */
+  function isPostPage() { return location.pathname.indexOf('read.php') !== -1; }
+
+  function cleanupOnLeave() {
+    if (isPostPage()) return;
+    ['nga-dlg-btn', 'nga-dlg-panel', 'nga-dlg-settings-pop'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.remove();
+    });
+  }
+
+  function wireNavigationGuard() {
+    ['pushState', 'replaceState'].forEach(function (m) {
+      var orig = history[m];
+      history[m] = function () {
+        var r = orig.apply(this, arguments);
+        cleanupOnLeave();
+        return r;
+      };
+    });
+    window.addEventListener('popstate', cleanupOnLeave);
+    window.addEventListener('pageshow', cleanupOnLeave);
+  }
+
+  /* ============================================================
+   * 12. CSS
+   * ============================================================ */
+  function injectStyle() {
+    if (document.getElementById('nga-dlg-style')) return;
+    var style = document.createElement('style');
+    style.id = 'nga-dlg-style';
+    style.textContent = [
+      '#nga-dlg-btn { position: fixed; right: 18px; bottom: 24px; z-index: 2147483000;',
+      '  padding: 8px 14px; font-size: 13px; cursor: pointer; color: #fff;',
+      '  background: #2f6db3; border: none; border-radius: 18px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }',
+      '#nga-dlg-btn:hover { background: #26598f; }',
+      '#nga-dlg-panel { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 92vw;',
+      '  z-index: 2147483001; background: #f7f8fa; box-shadow: -2px 0 12px rgba(0,0,0,.18);',
+      '  display: flex; flex-direction: column; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }',
+      '#nga-dlg-head { padding: 10px 12px; background: #fff; border-bottom: 1px solid #e4e6e9;',
+      '  display: flex; align-items: center; gap: 8px; }',
+      '#nga-dlg-head b { font-size: 14px; color: #1a1c1e; }',
+      '.nga-dlg-meta { font-size: 12px; color: #8a9199; flex: 1; }',
+      '#nga-dlg-close { border: none; background: none; font-size: 20px; cursor: pointer; color: #8a9199; }',
+      '.ndg-head-btn { font-size: 12px; padding: 4px 9px; cursor: pointer; border: 1px solid #d5d9dd;',
+      '  border-radius: 4px; background: #fff; color: #4a5057; }',
+      '.ndg-head-btn:hover { color: #2f6db3; border-color: #2f6db3; }',
+      '.ndg-head-btn.ndg-active { background: #2f6db3; border-color: #2f6db3; color: #fff; }',
+      '#nga-dlg-body { flex: 1; overflow-y: auto; padding: 10px 12px 40px; }',
+      '.ndg-node { margin: 4px 0; padding: 6px 8px; background: #fff; border-radius: 6px;',
+      '  border-left: 3px solid #c9d4df; cursor: pointer; }',
+      '.ndg-node:hover { background: #eef4fb; }',
+      '.ndg-node.ndg-root { border-left-color: #2f6db3; }',
+      '.ndg-node.ndg-op { border-left-color: #e07a8a; }',
+      '.ndg-floor { font-size: 12px; color: #2f6db3; font-weight: 600; margin-right: 6px; }',
+      '.ndg-author { font-size: 12px; color: #4a5057; }',
+      '.ndg-time { font-size: 11px; color: #8a9199; margin-left: 6px; }',
+      '.ndg-reply-count { font-size: 11px; color: #e07a8a; margin-left: 6px; }',
+      '.ndg-text { font-size: 12px; color: #6a7077; margin-top: 3px; line-height: 1.45;',
+      '  word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }',
+      '.ndg-empty { padding: 40px 12px; text-align: center; color: #8a9199; font-size: 13px; }',
+      '.ndg-spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid #e4e6e9;',
+      '  border-top-color: #2f6db3; border-radius: 50%; animation: ndg-spin .8s linear infinite;',
+      '  vertical-align: -4px; margin-right: 8px; }',
+      '@keyframes ndg-spin { to { transform: rotate(360deg); } }',
+      '.ndg-inline { margin: 8px 0; border-left: 3px solid #e07a8a; padding: 6px 8px; background: #fafafa; border-radius: 4px; }',
+      '.ndg-inline-toggle { border: none; background: none; color: #2f6db3; font-size: 12px; cursor: pointer; padding: 0; }',
+      '.ndg-inline-body { margin-top: 6px; }',
+      '.ndg-inline-item { border-top: 1px dashed #e4e6e9; padding: 6px 0; }',
+      '.ndg-pop { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);',
+      '  z-index: 2147483002; background: #fff; border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.2);',
+      '  padding: 16px; width: 300px; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }',
+      '.ndg-pop-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; }',
+      '.ndg-pop-row { display: block; font-size: 13px; margin: 8px 0; color: #333; }',
+      '.ndg-pop-hint { font-size: 11px; color: #8a9199; }',
+      '.ndg-pop-actions { margin-top: 12px; display: flex; gap: 8px; justify-content: flex-end; }',
+      '.ndg-flash { animation: ndg-flash 1.4s ease; }',
+      '@keyframes ndg-flash { 0%,100% { background: transparent; } 30% { background: #ffe08a; } }'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  /* ============================================================
+   * 13. 初始化：等楼层渲染出来（read.php 楼层是 JS 注入的）
+   * ============================================================ */
   function mountButton() {
     if (document.getElementById('nga-dlg-btn')) return;
     injectStyle();
@@ -311,18 +618,17 @@
     btn.title = '把回复整理成对话树';
     btn.addEventListener('click', openPanel);
     document.body.appendChild(btn);
+    if (settings.inlineMode) updateInlineState();
   }
 
-  /* ============================================================
-   * 初始化：等楼层渲染出来（read.php 楼层是 JS 注入的）
-   * ============================================================ */
   var started = false;
   function start() {
     if (started) return;
     if (!document.querySelector('#m_posts_c tr.postrow, tr.postrow')) return;
     started = true;
     mountButton();
-    console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloors().length + ' 层');
+    wireNavigationGuard();
+    console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloorsDom().length + ' 层');
   }
 
   function init() {
