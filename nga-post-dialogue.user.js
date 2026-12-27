@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.5.2
+// @version      1.5.3
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -827,7 +827,15 @@
   }
 
   var started = false;
+  var lastStartState = '';
   function start() {
+    var st = 'started=' + started + ', isPost=' + isPostPage() +
+      ', postrow=' + document.querySelectorAll('tr.postrow').length +
+      ', pagebtop=' + (document.getElementById('pagebtop') ? 'Y' : 'N');
+    if (st !== lastStartState) {
+      lastStartState = st;
+      console.log('[NGA-Dialogue] start 状态: ' + st);
+    }
     if (started) return true;
     if (!isPostPage()) return false;
     if (!document.querySelector('#m_posts_c tr.postrow, tr.postrow')) return false;
