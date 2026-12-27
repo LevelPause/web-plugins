@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.3.0
+// @version      1.3.1
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -340,7 +340,9 @@
   function triggerExpansion() {
     if (expansionPromise) return expansionPromise;
     var tid = currentTid();
+    console.log('[NGA-Dialogue] triggerExpansion: tid=' + tid + ', autoExpand=' + settings.autoExpand + ', expandPages=' + settings.expandPages);
     if (!tid || !settings.autoExpand || settings.expandPages === 0) {
+      console.log('[NGA-Dialogue] triggerExpansion 提前返回（tid/autoExpand/expandPages 不满足）');
       expansionPromise = Promise.resolve(0);
       return expansionPromise;
     }
@@ -806,11 +808,21 @@
       var full = img.getAttribute('data-srcorg') || img.getAttribute('src');
       if (full && full !== 'about:blank') window.open(full, '_blank');
     }, true);
-    if (settings.inlineMode) applyInlineReplies();
+    try {
+      if (settings.inlineMode) applyInlineReplies();
+    } catch (e) {
+      console.error('[NGA-Dialogue] applyInlineReplies 出错：', e);
+    }
+    console.log('[NGA-Dialogue] 准备触发自动展开');
     // 自动展开：把后续页加载进原页面（新楼层的内嵌由 watchNewFloors 动态处理）
     triggerExpansion().then(function (loaded) {
       window.scrollTo(0, savedScrollY); // 保持焦点在首楼
-      if (loaded > 0 && settings.inlineMode) applyInlineReplies();
+      console.log('[NGA-Dialogue] 展开完成，加载页数=', loaded);
+      try {
+        if (loaded > 0 && settings.inlineMode) applyInlineReplies();
+      } catch (e) {
+        console.error('[NGA-Dialogue] applyInlineReplies 出错：', e);
+      }
     });
     watchNewFloors();
     console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloorsDom().length + ' 层');
