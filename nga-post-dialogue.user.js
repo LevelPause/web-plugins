@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.4.1
+// @version      1.5.0
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -30,13 +30,13 @@
    * 1. 设置
    * ============================================================ */
   function loadSettings() {
-    var def = { autoExpand: true, expandPages: 5, inlineMode: true };
+    var def = { inlineMode: true, inlineAutoExpand: false, expandN: 5 };
     try {
       var s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
       return {
-        autoExpand: s.autoExpand != null ? !!s.autoExpand : def.autoExpand,
-        expandPages: s.expandPages != null ? Number(s.expandPages) : def.expandPages,
-        inlineMode: s.inlineMode != null ? !!s.inlineMode : def.inlineMode
+        inlineMode: s.inlineMode != null ? !!s.inlineMode : def.inlineMode,
+        inlineAutoExpand: s.inlineAutoExpand != null ? !!s.inlineAutoExpand : def.inlineAutoExpand,
+        expandN: s.expandN != null ? Number(s.expandN) : def.expandN
       };
     } catch (e) { return def; }
   }
@@ -344,54 +344,26 @@
   }
 
   var expansionPromise = null;
-  function triggerExpansion() {
+
+  // 手动展开后续 N 页（n: 1/5/10/-1=全部），展开后刷新内嵌与面板
+  function expandBy(n) {
     if (expansionPromise) return expansionPromise;
     var tid = currentTid();
-    console.log('[NGA-Dialogue] triggerExpansion: tid=' + tid + ', autoExpand=' + settings.autoExpand + ', expandPages=' + settings.expandPages);
-    if (!tid || !settings.autoExpand || settings.expandPages === 0) {
-      console.log('[NGA-Dialogue] triggerExpansion 提前返回（tid/autoExpand/expandPages 不满足）');
-      expansionPromise = Promise.resolve(0);
-      return expansionPromise;
-    }
-    var pageCount = settings.expandPages < 0 ? -1 : settings.expandPages;
+    if (!tid || !n) { return Promise.resolve(0); }
     savedScrollY = window.scrollY || 0;
-    expansionPromise = loadDomPages(pageCount).then(function (loaded) {
-      if (loaded > 0) return loaded;
-      // 首次打开 commonui 状态可能尚未就绪，延迟重试一次
-      return new Promise(function (resolve) {
-        setTimeout(function () { loadDomPages(pageCount).then(resolve); }, 2000);
-      });
-    }).then(function (loaded) {
-      if (loaded === 0) logExpansionDiagnostic();
+    expansionPromise = loadDomPages(n).then(function (loaded) {
+      window.scrollTo(0, savedScrollY); // 保持焦点在首楼
+      if (settings.inlineMode) applyInlineReplies();
+      if (document.getElementById('nga-dlg-panel')) renderPanelFromDom();
+      expansionPromise = null; // 允许再次展开
+      console.log('[NGA-Dialogue] 手动展开完成，加载页数=', loaded);
       return loaded;
     });
     return expansionPromise;
   }
 
-  function logExpansionDiagnostic() {
-    try {
-      var c = window.commonui;
-      console.warn('[NGA-Dialogue] 自动展开失败。commonui:', typeof c, c ? Object.keys(c).join(',') : '(无)');
-      if (c && c.pageBtn) console.warn('[NGA-Dialogue] pageBtn 方法:', Object.keys(c.pageBtn).join(','));
-      if (c && c.postArg) console.warn('[NGA-Dialogue] postArg.data 楼层数:', c.postArg.data ? Object.keys(c.postArg.data).length : '(无)');
-    } catch (e) {}
-  }
-
   function getAllFloors() {
-    return triggerExpansion().then(function (loaded) {
-      var floors = collectFloorsDom();
-      if (loaded > 0) return floors; // 原页面 DOM 已展开，直接读
-      // DOM 分页不可用，回退 JSON（只喂给对话面板，原页面保持第一页）
-      var tid = currentTid();
-      if (!tid || !settings.autoExpand || settings.expandPages === 0) return floors;
-      var pageCount = settings.expandPages < 0 ? -1 : settings.expandPages;
-      return expandPages(tid, pageCount).then(function (more) {
-        return floors.concat(more);
-      }).catch(function (e) {
-        console.warn('[NGA-Dialogue] 分页展开失败：', e);
-        return floors;
-      });
-    });
+    return Promise.resolve(collectFloorsDom());
   }
 
   /* ============================================================
@@ -505,10 +477,8 @@
 
   function openPanel() {
     injectStyle();
-    var panel = ensurePanel();
-    panel.querySelector('#nga-dlg-body').innerHTML =
-      '<div class="ndg-empty"><span class="ndg-spinner"></span>加载中…</div>';
-    getAllFloors().then(renderPanel);
+    ensurePanel();
+    renderPanelFromDom();
   }
 
   function ensurePanel() {
@@ -520,20 +490,12 @@
       '<div id="nga-dlg-head">' +
         '<b>对话视图</b>' +
         '<span class="nga-dlg-meta"></span>' +
-        '<button class="ndg-head-btn' + (settings.inlineMode ? ' ndg-active' : '') + '" id="nga-dlg-inline" title="内嵌回复（楼中楼）">📥 内嵌</button>' +
-        '<button class="ndg-head-btn" id="nga-dlg-settings" title="设置">⚙</button>' +
         '<button id="nga-dlg-close" title="关闭">&times;</button>' +
       '</div>' +
       '<div id="nga-dlg-body"></div>';
     document.body.appendChild(panel);
 
     panel.querySelector('#nga-dlg-close').addEventListener('click', function () { panel.remove(); });
-    panel.querySelector('#nga-dlg-settings').addEventListener('click', openSettings);
-    panel.querySelector('#nga-dlg-inline').addEventListener('click', function () {
-      settings.inlineMode = !settings.inlineMode;
-      saveSettings();
-      updateInlineState();
-    });
     panel.querySelector('#nga-dlg-body').addEventListener('click', function (e) {
       var node = e.target.closest('.ndg-node');
       if (node) jumpToFloor(currentFloors, node.getAttribute('data-pid'));
@@ -584,7 +546,7 @@
     toggle.textContent = '📎 ' + countInline(floors, tree, i) + ' 条回复';
     var body = document.createElement('div');
     body.className = 'ndg-inline-body';
-    body.style.display = 'none';
+    body.style.display = settings.inlineAutoExpand ? '' : 'none';
     body.appendChild(buildInlineItems(floors, tree, children));
     toggle.addEventListener('click', function () {
       body.style.display = body.style.display === 'none' ? '' : 'none';
@@ -667,40 +629,11 @@
     });
   }
 
-  function updateInlineState() {
-    var btn = document.querySelector('#nga-dlg-inline');
-    if (btn) btn.classList.toggle('ndg-active', settings.inlineMode);
-    applyInlineReplies();
-  }
-
-  /* ============================================================
-   * 10. 设置弹窗
-   * ============================================================ */
-  function openSettings() {
-    var old = document.getElementById('nga-dlg-settings-pop');
-    if (old) { old.remove(); return; }
-    var pop = document.createElement('div');
-    pop.id = 'nga-dlg-settings-pop';
-    pop.className = 'ndg-pop';
-    pop.innerHTML =
-      '<div class="ndg-pop-title">对话视图设置</div>' +
-      '<label class="ndg-pop-row"><input type="checkbox" id="ndg-set-auto"' + (settings.autoExpand ? ' checked' : '') + '> 自动展开分页</label>' +
-      '<label class="ndg-pop-row">展开页数：<input type="number" id="ndg-set-pages" value="' + esc(settings.expandPages) + '" style="width:70px"> <span class="ndg-pop-hint">（0=不展开，-1=全部）</span></label>' +
-      '<div class="ndg-pop-actions">' +
-        '<button id="ndg-set-save" class="ndg-head-btn">保存并重新加载</button>' +
-        '<button id="ndg-set-cancel" class="ndg-head-btn">取消</button>' +
-      '</div>';
-    document.body.appendChild(pop);
-
-    pop.querySelector('#ndg-set-save').addEventListener('click', function () {
-      settings.autoExpand = pop.querySelector('#ndg-set-auto').checked;
-      settings.expandPages = parseInt(pop.querySelector('#ndg-set-pages').value, 10) || 0;
-      saveSettings();
-      expansionPromise = null; // 重新按新设置展开
-      pop.remove();
-      openPanel();
-    });
-    pop.querySelector('#ndg-set-cancel').addEventListener('click', function () { pop.remove(); });
+  function updateToolbarState() {
+    var b = document.getElementById('ndg-tb-inline');
+    if (b) b.classList.toggle('ndg-active', settings.inlineMode);
+    var a = document.getElementById('ndg-tb-autoexpand');
+    if (a) a.classList.toggle('ndg-active', settings.inlineAutoExpand);
   }
 
   /* ============================================================
@@ -711,7 +644,7 @@
   var initObserver = null;
 
   function leavePost() {
-    ['nga-dlg-btn', 'nga-dlg-panel', 'nga-dlg-settings-pop'].forEach(function (id) {
+    ['nga-dlg-btn', 'nga-dlg-panel', 'nga-dlg-settings-pop', 'ndg-toolbar'].forEach(function (id) {
       var el = document.getElementById(id);
       if (el) el.remove();
     });
@@ -757,6 +690,12 @@
       '  padding: 8px 14px; font-size: 13px; cursor: pointer; color: #fff;',
       '  background: #2f6db3; border: none; border-radius: 18px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }',
       '#nga-dlg-btn:hover { background: #26598f; }',
+      '.ndg-toolbar { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; vertical-align: middle; }',
+      '.ndg-tb-btn { font-size: 12px; padding: 3px 10px; cursor: pointer; border: 1px solid #c0c4c8;',
+      '  border-radius: 3px; background: #fff; color: #333; }',
+      '.ndg-tb-btn:hover { border-color: #2f6db3; color: #2f6db3; }',
+      '.ndg-tb-btn.ndg-active { background: #2f6db3; border-color: #2f6db3; color: #fff; }',
+      '.ndg-tb-select { font-size: 12px; padding: 2px 4px; border: 1px solid #c0c4c8; border-radius: 3px; }',
       '#nga-dlg-panel { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 92vw;',
       '  z-index: 2147483001; background: #f7f8fa; box-shadow: -2px 0 12px rgba(0,0,0,.18);',
       '  display: flex; flex-direction: column; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }',
@@ -811,15 +750,58 @@
   /* ============================================================
    * 13. 初始化：等楼层渲染出来（read.php 楼层是 JS 注入的）
    * ============================================================ */
-  function mountButton() {
-    if (document.getElementById('nga-dlg-btn')) return;
+  function mountToolbar() {
+    if (document.getElementById('ndg-toolbar')) return;
     injectStyle();
-    var btn = document.createElement('button');
-    btn.id = 'nga-dlg-btn';
-    btn.textContent = '💬 对话';
-    btn.title = '把回复整理成对话树';
-    btn.addEventListener('click', openPanel);
-    document.body.appendChild(btn);
+    var pagebtop = document.getElementById('pagebtop');
+    if (!pagebtop) {
+      // 没有 pagebtop 时兜底：右下角浮动「对话」按钮
+      var btn = document.createElement('button');
+      btn.id = 'nga-dlg-btn';
+      btn.textContent = '💬 对话';
+      btn.addEventListener('click', openPanel);
+      document.body.appendChild(btn);
+      return;
+    }
+    var bar = document.createElement('div');
+    bar.id = 'ndg-toolbar';
+    bar.className = 'ndg-toolbar';
+    bar.innerHTML =
+      '<button class="ndg-tb-btn" id="ndg-tb-inline" title="开关楼中楼内嵌">📥 内嵌</button>' +
+      '<button class="ndg-tb-btn" id="ndg-tb-autoexpand" title="内嵌内容默认展开">📖 自动展开</button>' +
+      '<select class="ndg-tb-select" id="ndg-tb-pages" title="展开页数">' +
+        '<option value="1">1页</option>' +
+        '<option value="5">5页</option>' +
+        '<option value="10">10页</option>' +
+        '<option value="-1">全部</option>' +
+      '</select>' +
+      '<button class="ndg-tb-btn" id="ndg-tb-expand" title="展开所选页数">⏬ 展开</button>' +
+      '<button class="ndg-tb-btn" id="ndg-tb-dialogue" title="打开对话视图">💬 对话</button>';
+    pagebtop.appendChild(bar);
+    updateToolbarState();
+
+    var sel = bar.querySelector('#ndg-tb-pages');
+    sel.value = String(settings.expandN);
+    bar.querySelector('#ndg-tb-inline').addEventListener('click', function () {
+      settings.inlineMode = !settings.inlineMode;
+      saveSettings();
+      applyInlineReplies();
+      updateToolbarState();
+    });
+    bar.querySelector('#ndg-tb-autoexpand').addEventListener('click', function () {
+      settings.inlineAutoExpand = !settings.inlineAutoExpand;
+      saveSettings();
+      applyInlineReplies();
+      updateToolbarState();
+    });
+    sel.addEventListener('change', function () {
+      settings.expandN = parseInt(sel.value, 10) || 5;
+      saveSettings();
+    });
+    bar.querySelector('#ndg-tb-expand').addEventListener('click', function () {
+      expandBy(parseInt(sel.value, 10) || 5);
+    });
+    bar.querySelector('#ndg-tb-dialogue').addEventListener('click', openPanel);
   }
 
   var started = false;
@@ -828,7 +810,7 @@
     if (!isPostPage()) return false;
     if (!document.querySelector('#m_posts_c tr.postrow, tr.postrow')) return false;
     started = true;
-    mountButton();
+    mountToolbar();
     // 内嵌图片点击放大
     document.addEventListener('click', function (e) {
       var img = e.target && e.target.closest ? e.target.closest('img.ndg-inline-img') : null;
@@ -841,17 +823,6 @@
     } catch (e) {
       console.error('[NGA-Dialogue] applyInlineReplies 出错：', e);
     }
-    console.log('[NGA-Dialogue] 准备触发自动展开');
-    // 自动展开：把后续页加载进原页面（新楼层的内嵌由 watchNewFloors 动态处理）
-    triggerExpansion().then(function (loaded) {
-      window.scrollTo(0, savedScrollY); // 保持焦点在首楼
-      console.log('[NGA-Dialogue] 展开完成，加载页数=', loaded);
-      try {
-        if (loaded > 0 && settings.inlineMode) applyInlineReplies();
-      } catch (e) {
-        console.error('[NGA-Dialogue] applyInlineReplies 出错：', e);
-      }
-    });
     watchNewFloors();
     console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloorsDom().length + ' 层');
     return true;
