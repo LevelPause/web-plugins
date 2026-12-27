@@ -1,12 +1,17 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.3.1
+// @version      1.4.0
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
 // @supportURL   https://github.com/LevelPause/web-plugins/issues
-// @include      /^https?:\/\/(bbs\.nga\.cn|ngabbs\.com|nga\.178\.com)\/read\.php/
+// @match        https://bbs.nga.cn/*
+// @match        http://bbs.nga.cn/*
+// @match        https://ngabbs.com/*
+// @match        http://ngabbs.com/*
+// @match        https://nga.178.com/*
+// @match        http://nga.178.com/*
 // @noframes
 // @run-at       document-idle
 // @grant        none
@@ -701,20 +706,41 @@
    * ============================================================ */
   function isPostPage() { return location.pathname.indexOf('read.php') !== -1; }
 
-  function cleanupOnLeave() {
-    // URL 不再是帖子页，或帖子楼层已不在 DOM → 清理
-    if (isPostPage() && document.querySelector('.postrow, #m_posts_c')) return;
+  var initObserver = null;
+
+  function leavePost() {
     ['nga-dlg-btn', 'nga-dlg-panel', 'nga-dlg-settings-pop'].forEach(function (id) {
       var el = document.getElementById(id);
       if (el) el.remove();
     });
+    started = false;
+    expansionPromise = null;
+    if (initObserver) { initObserver.disconnect(); initObserver = null; }
   }
 
-  function wireNavigationGuard() {
-    window.addEventListener('popstate', cleanupOnLeave);
-    window.addEventListener('pageshow', cleanupOnLeave);
-    window.addEventListener('hashchange', cleanupOnLeave);
-    setInterval(cleanupOnLeave, 800); // 兜底：覆盖 pushState/SPA/bfcache 等所有导航方式
+  function ensureInit() {
+    if (start()) return;
+    if (initObserver) return; // 已在等待楼层渲染
+    initObserver = new MutationObserver(function () {
+      if (start()) {
+        initObserver.disconnect();
+        initObserver = null;
+      }
+    });
+    initObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  // 监听 URL / 帖子内容变化：进入 read.php 时初始化，离开时清理。
+  // 因为 NGA 是 SPA，列表→帖子是 pushState 跳转，脚本需常驻并自行感知。
+  function watchUrl() {
+    function tick() {
+      var onPost = isPostPage() && document.querySelector('.postrow, #m_posts_c');
+      if (onPost) ensureInit();
+      else leavePost();
+    }
+    setInterval(tick, 400);
+    window.addEventListener('popstate', tick);
+    window.addEventListener('pageshow', tick);
   }
 
   /* ============================================================
@@ -796,11 +822,11 @@
 
   var started = false;
   function start() {
-    if (started) return;
-    if (!document.querySelector('#m_posts_c tr.postrow, tr.postrow')) return;
+    if (started) return true;
+    if (!isPostPage()) return false;
+    if (!document.querySelector('#m_posts_c tr.postrow, tr.postrow')) return false;
     started = true;
     mountButton();
-    wireNavigationGuard();
     // 内嵌图片点击放大
     document.addEventListener('click', function (e) {
       var img = e.target && e.target.closest ? e.target.closest('img.ndg-inline-img') : null;
@@ -826,6 +852,7 @@
     });
     watchNewFloors();
     console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloorsDom().length + ' 层');
+    return true;
   }
 
   function watchNewFloors() {
@@ -850,19 +877,6 @@
     }).observe(document.body, { childList: true, subtree: true });
   }
 
-  function init() {
-    start();
-    if (!started) {
-      var wo = new MutationObserver(function () {
-        if (start()) wo.disconnect();
-      });
-      wo.observe(document.documentElement, { childList: true, subtree: true });
-    }
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  watchUrl();
+  ensureInit();
 })();
