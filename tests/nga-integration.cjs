@@ -13,6 +13,13 @@ if (!COOKIE || !TID) {
   process.exit(0);
 }
 
+// Cookie 校验：NGA 现在用 passport 登录，Cookie 必须含这两个字段
+if (!/ngapassportuid=/i.test(COOKIE) || !/ngapassportcid=/i.test(COOKIE)) {
+  console.error('FAIL: Cookie 缺少 ngaPassportUid / ngaPassportCid（NGA 现在用 passport 登录）。');
+  console.error('请在已登录的 bbs.nga.cn 页面 F12 控制台执行 document.cookie，复制**完整**结果作为 NGA_COOKIE。');
+  process.exit(1);
+}
+
 // 从 userscript 提取纯函数（这些函数没有 DOM 依赖，可在 Node 里跑）
 const src = readFileSync(path.join(__dirname, '..', 'nga-post-dialogue.user.js'), 'utf8');
 function grab(name) {
@@ -31,7 +38,7 @@ eval(grab('parseNgaJson'));
 eval(grab('extractFloorsFromJson'));
 eval(grab('buildTree'));
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 async function fetchPage(page) {
   const url = BASE + '/read.php?tid=' + TID + '&page=' + page + '&__output=11';
@@ -39,10 +46,18 @@ async function fetchPage(page) {
   const timer = setTimeout(() => ctrl.abort(), 15000);
   try {
     const res = await fetch(url, {
-      headers: { 'Cookie': COOKIE, 'User-Agent': UA, 'Referer': BASE + '/' },
+      headers: {
+        'Cookie': COOKIE,
+        'User-Agent': UA,
+        'Accept': 'application/json, text/plain, */*',
+        'Referer': 'https://bbs.nga.cn/'
+      },
       signal: ctrl.signal
     });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) {
+      const body = (await res.text()).replace(/\s+/g, ' ').slice(0, 300);
+      throw new Error('HTTP ' + res.status + ': ' + body);
+    }
     return await res.text();
   } finally {
     clearTimeout(timer);
