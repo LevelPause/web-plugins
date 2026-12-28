@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NGA 帖子对话视图
 // @namespace    https://github.com/LevelPause/web-plugins
-// @version      1.5.4
+// @version      1.6.0
 // @description  把 NGA 帖子的隔空回复整理成对话（树）视图：支持分页展开、内嵌回复、回复时间显示。
 // @author       LevelPause
 // @homepageURL  https://github.com/LevelPause/web-plugins
@@ -20,8 +20,6 @@
 
 (function () {
   'use strict';
-
-  console.log('[NGA-Dialogue] 注入: ' + location.pathname + location.search);
 
   var SETTINGS_KEY = 'ngaDialogueSettings';
   var FLOORS_PER_PAGE = 20;
@@ -356,7 +354,6 @@
       if (settings.inlineMode) applyInlineReplies();
       if (document.getElementById('nga-dlg-panel')) renderPanelFromDom();
       expansionPromise = null; // 允许再次展开
-      console.log('[NGA-Dialogue] 手动展开完成，加载页数=', loaded);
       return loaded;
     });
     return expansionPromise;
@@ -631,9 +628,9 @@
 
   function updateToolbarState() {
     var b = document.getElementById('ndg-tb-inline');
-    if (b) b.classList.toggle('ndg-active', settings.inlineMode);
+    if (b) b.checked = settings.inlineMode;
     var a = document.getElementById('ndg-tb-autoexpand');
-    if (a) a.classList.toggle('ndg-active', settings.inlineAutoExpand);
+    if (a) a.checked = settings.inlineAutoExpand;
   }
 
   /* ============================================================
@@ -664,31 +661,10 @@
     initObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
-  // 临时诊断徽标：显示脚本版本、pathname、楼层数，判断脚本是否常驻
-  function showDiag() {
-    var b = document.getElementById('ndg-diag');
-    if (!b) {
-      b = document.createElement('div');
-      b.id = 'ndg-diag';
-      b.style.cssText = 'position:fixed;top:0;left:0;z-index:2147483647;background:#e00000;color:#fff;padding:2px 8px;font-size:11px;font-family:monospace;';
-      (document.body || document.documentElement).appendChild(b);
-    }
-    b.textContent = 'NGA-Dialogue v1.5.2 @ ' + location.pathname +
-      ' | postrow=' + document.querySelectorAll('tr.postrow').length +
-      ' | m_posts_c=' + (document.getElementById('m_posts_c') ? 'Y' : 'N');
-  }
-
   // 监听 URL / 帖子内容变化：进入 read.php 时初始化，离开时清理。
   // 因为 NGA 是 SPA，列表→帖子是 pushState 跳转，脚本需常驻并自行感知。
-  var warnedNoPostrow = false;
   function watchUrl() {
     function tick() {
-      showDiag();
-      if (isPostPage() && document.querySelectorAll('tr.postrow').length === 0 && !warnedNoPostrow) {
-        warnedNoPostrow = true;
-        console.warn('[NGA-Dialogue] 帖子页但无 tr.postrow。body 前 800 字符：',
-          document.body ? document.body.innerHTML.slice(0, 800) : '(无 body)');
-      }
       var onPost = isPostPage() && document.querySelector('.postrow, #m_posts_c');
       if (onPost) ensureInit();
       else leavePost();
@@ -711,12 +687,23 @@
       '  padding: 8px 14px; font-size: 13px; cursor: pointer; color: #fff;',
       '  background: #2f6db3; border: none; border-radius: 18px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }',
       '#nga-dlg-btn:hover { background: #26598f; }',
-      '.ndg-toolbar { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; vertical-align: middle; }',
-      '.ndg-tb-btn { font-size: 12px; padding: 3px 10px; cursor: pointer; border: 1px solid #c0c4c8;',
-      '  border-radius: 3px; background: #fff; color: #333; }',
+      '.ndg-toolbar { display: inline-flex; align-items: center; gap: 12px; margin-left: 14px; vertical-align: middle; }',
+      '.ndg-switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; user-select: none; }',
+      '.ndg-switch input { display: none; }',
+      '.ndg-slider { position: relative; width: 32px; height: 17px; background: #c6ccd2; border-radius: 9px;',
+      '  transition: background .18s; flex: 0 0 auto; }',
+      '.ndg-slider::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px;',
+      '  background: #fff; border-radius: 50%; transition: transform .18s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }',
+      '.ndg-switch input:checked + .ndg-slider { background: #2f6db3; }',
+      '.ndg-switch input:checked + .ndg-slider::after { transform: translateX(15px); }',
+      '.ndg-switch-text { color: #4a5057; }',
+      '.ndg-tb-btn { font-size: 12px; padding: 3px 12px; cursor: pointer; border: 1px solid #c0c4c8;',
+      '  border-radius: 3px; background: #f5f6f7; color: #333; transition: background .15s, border-color .15s, color .15s; }',
       '.ndg-tb-btn:hover { border-color: #2f6db3; color: #2f6db3; }',
-      '.ndg-tb-btn.ndg-active { background: #2f6db3; border-color: #2f6db3; color: #fff; }',
-      '.ndg-tb-select { font-size: 12px; padding: 2px 4px; border: 1px solid #c0c4c8; border-radius: 3px; }',
+      '.ndg-tb-btn.ndg-tb-primary { background: #2f6db3; border-color: #2f6db3; color: #fff; }',
+      '.ndg-tb-btn.ndg-tb-primary:hover { background: #26598f; border-color: #26598f; color: #fff; }',
+      '.ndg-tb-select { font-size: 12px; padding: 3px 4px; border: 1px solid #c0c4c8; border-radius: 3px;',
+      '  background: #fff; color: #333; }',
       '#nga-dlg-panel { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 92vw;',
       '  z-index: 2147483001; background: #f7f8fa; box-shadow: -2px 0 12px rgba(0,0,0,.18);',
       '  display: flex; flex-direction: column; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }',
@@ -776,10 +763,10 @@
     injectStyle();
     var pagebtop = document.getElementById('pagebtop');
     if (!pagebtop) {
-      // 没有 pagebtop 时兜底：右下角浮动「对话」按钮
+      // 没有 pagebtop 时兜底：右下角浮动「对话视图」按钮
       var btn = document.createElement('button');
       btn.id = 'nga-dlg-btn';
-      btn.textContent = '💬 对话';
+      btn.textContent = '对话视图';
       btn.addEventListener('click', openPanel);
       document.body.appendChild(btn);
       return;
@@ -788,32 +775,38 @@
     bar.id = 'ndg-toolbar';
     bar.className = 'ndg-toolbar';
     bar.innerHTML =
-      '<button class="ndg-tb-btn" id="ndg-tb-inline" title="开关楼中楼内嵌">📥 内嵌</button>' +
-      '<button class="ndg-tb-btn" id="ndg-tb-autoexpand" title="内嵌内容默认展开">📖 自动展开</button>' +
-      '<select class="ndg-tb-select" id="ndg-tb-pages" title="展开页数">' +
+      '<label class="ndg-switch" title="开关楼中楼内嵌">' +
+        '<input type="checkbox" id="ndg-tb-inline">' +
+        '<span class="ndg-slider"></span>' +
+        '<span class="ndg-switch-text">对话内嵌</span>' +
+      '</label>' +
+      '<label class="ndg-switch" title="内嵌内容默认展开">' +
+        '<input type="checkbox" id="ndg-tb-autoexpand">' +
+        '<span class="ndg-slider"></span>' +
+        '<span class="ndg-switch-text">内嵌自动展开</span>' +
+      '</label>' +
+      '<select class="ndg-tb-select" id="ndg-tb-pages" title="分页展开页数">' +
         '<option value="1">1页</option>' +
         '<option value="5">5页</option>' +
         '<option value="10">10页</option>' +
         '<option value="-1">全部</option>' +
       '</select>' +
-      '<button class="ndg-tb-btn" id="ndg-tb-expand" title="展开所选页数">⏬ 展开</button>' +
-      '<button class="ndg-tb-btn" id="ndg-tb-dialogue" title="打开对话视图">💬 对话</button>';
+      '<button class="ndg-tb-btn" id="ndg-tb-expand" title="展开所选页数">分页展开</button>' +
+      '<button class="ndg-tb-btn ndg-tb-primary" id="ndg-tb-dialogue" title="打开对话视图">对话视图</button>';
     pagebtop.appendChild(bar);
     updateToolbarState();
 
     var sel = bar.querySelector('#ndg-tb-pages');
     sel.value = String(settings.expandN);
-    bar.querySelector('#ndg-tb-inline').addEventListener('click', function () {
-      settings.inlineMode = !settings.inlineMode;
+    bar.querySelector('#ndg-tb-inline').addEventListener('change', function () {
+      settings.inlineMode = this.checked;
       saveSettings();
       applyInlineReplies();
-      updateToolbarState();
     });
-    bar.querySelector('#ndg-tb-autoexpand').addEventListener('click', function () {
-      settings.inlineAutoExpand = !settings.inlineAutoExpand;
+    bar.querySelector('#ndg-tb-autoexpand').addEventListener('change', function () {
+      settings.inlineAutoExpand = this.checked;
       saveSettings();
       applyInlineReplies();
-      updateToolbarState();
     });
     sel.addEventListener('change', function () {
       settings.expandN = parseInt(sel.value, 10) || 5;
@@ -832,11 +825,7 @@
     if (!document.querySelector('#m_posts_c tr.postrow, tr.postrow')) return false;
 
     // 幂等：工具栏若被 NGA 重渲染移除，就重新挂载
-    var firstMount = !document.getElementById('ndg-toolbar') && !document.getElementById('nga-dlg-btn');
     mountToolbar();
-    if (firstMount) {
-      console.log('[NGA-Dialogue] 已加载，检测到 ' + collectFloorsDom().length + ' 层');
-    }
 
     if (!imageClickWired) {
       imageClickWired = true;
